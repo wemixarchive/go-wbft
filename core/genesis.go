@@ -338,25 +338,29 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 	}
 	// Get the existing chain configuration.
 	newcfg := genesis.configOrDefault(stored)
+	storedcfg := rawdb.ReadChainConfig(db, stored)
+	var storedData []byte
+	if storedcfg != nil {
+		storedData, _ = json.Marshal(storedcfg)
+		// Special case: if a private network is being used (no genesis and also
+		// no mainnet hash in the database), we must not apply the
+		// `configOrDefault` chain config as that would be AllProtocolChanges
+		// (applying any new fork on top of an existing private network genesis
+		// block). In that case, only apply the overrides. The stored config is
+		// selected before the fork order check so that the check judges the
+		// config the node actually runs.
+		if genesis == nil && stored != params.MainnetGenesisHash && stored != params.WemixMainnetGenesisHash {
+			newcfg = storedcfg
+		}
+	}
 	applyOverrides(newcfg, overrides)
 	if err := newcfg.CheckConfigForkOrder(); err != nil {
 		return newcfg, common.Hash{}, err
 	}
-	storedcfg := rawdb.ReadChainConfig(db, stored)
 	if storedcfg == nil {
 		log.Warn("Found genesis block without chain config")
 		rawdb.WriteChainConfig(db, stored, newcfg)
 		return newcfg, stored, nil
-	}
-	storedData, _ := json.Marshal(storedcfg)
-	// Special case: if a private network is being used (no genesis and also no
-	// mainnet hash in the database), we must not apply the `configOrDefault`
-	// chain config as that would be AllProtocolChanges (applying any new fork
-	// on top of an existing private network genesis block). In that case, only
-	// apply the overrides.
-	if genesis == nil && stored != params.MainnetGenesisHash && stored != params.WemixMainnetGenesisHash {
-		newcfg = storedcfg
-		applyOverrides(newcfg, overrides)
 	}
 	// Check config compatibility and write the config. Compatibility errors
 	// are returned to the caller unless we're already at block zero.
@@ -413,23 +417,21 @@ func LoadChainConfigWithOverride(db ethdb.Database, genesis *Genesis, overrides 
 
 	// Genesis exists, get the config
 	newcfg := genesis.configOrDefault(stored)
+
+	// Special case: private network - use the stored config. It is selected
+	// before the fork order check so that the check judges the config the node
+	// actually runs, not the default for an unknown genesis hash.
+	if storedcfg := rawdb.ReadChainConfig(db, stored); storedcfg != nil {
+		if genesis == nil && stored != params.MainnetGenesisHash && stored != params.WemixMainnetGenesisHash {
+			newcfg = storedcfg
+		}
+	}
 	applyOverrides(newcfg, overrides)
 
 	// Validate fork order
 	if err := newcfg.CheckConfigForkOrder(); err != nil {
 		return newcfg, err
 	}
-
-	// Check if there's a stored config in the database
-	storedcfg := rawdb.ReadChainConfig(db, stored)
-	if storedcfg != nil {
-		// Special case: private network - use stored config with overrides
-		if genesis == nil && stored != params.MainnetGenesisHash && stored != params.WemixMainnetGenesisHash {
-			newcfg = storedcfg
-			applyOverrides(newcfg, overrides)
-		}
-	}
-
 	return newcfg, nil
 }
 

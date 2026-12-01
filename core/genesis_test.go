@@ -49,6 +49,58 @@ func TestSetupGenesis(t *testing.T) {
 	testSetupGenesis(t, rawdb.PathScheme)
 }
 
+// TestPrivateNetworkOverrideForkOrder checks that a node restarted without a
+// genesis on a private network checks the fork order of the stored config with
+// the overrides applied, not of the default config for an unknown genesis
+// hash, and that applying the overrides leaves the shared default
+// (AllEthashProtocolChanges) unchanged.
+func TestPrivateNetworkOverrideForkOrder(t *testing.T) {
+	verkleTime := uint64(5678)
+	override := &ChainOverrides{OverrideVerkle: &verkleTime}
+
+	for _, tt := range []struct {
+		name      string
+		croissant *big.Int
+		dalgona   *big.Int
+		overrides *ChainOverrides
+		wantErr   bool
+	}{
+		{"croissant and dalgona, override", big.NewInt(0), big.NewInt(0), override, false},
+		{"croissant and dalgona, no override", big.NewInt(0), big.NewInt(0), nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config := *params.TestChainConfig
+			config.ChainID = big.NewInt(4242)
+			config.CroissantBlock = tt.croissant
+			config.DalgonaBlock = tt.dalgona
+			genesis := &Genesis{
+				Config:     &config,
+				GasLimit:   4712388,
+				Difficulty: big.NewInt(1),
+				Alloc:      types.GenesisAlloc{{1}: {Balance: big.NewInt(1)}},
+			}
+			db := rawdb.NewMemoryDatabase()
+			tdb := triedb.NewDatabase(db, triedb.HashDefaults)
+			genesis.MustCommit(db, tdb)
+			defaultVerkle := params.AllEthashProtocolChanges.VerkleTime
+
+			_, loadErr := LoadChainConfigWithOverride(db, nil, tt.overrides)
+			_, _, setupErr := SetupGenesisBlockWithOverride(db, tdb, nil, tt.overrides)
+			for name, err := range map[string]error{"LoadChainConfigWithOverride": loadErr, "SetupGenesisBlockWithOverride": setupErr} {
+				if tt.wantErr && err == nil {
+					t.Errorf("%s: err = nil, want a fork ordering error", name)
+				}
+				if !tt.wantErr && err != nil {
+					t.Errorf("%s: err = %v, want nil", name, err)
+				}
+			}
+			if params.AllEthashProtocolChanges.VerkleTime != defaultVerkle {
+				t.Error("the overrides changed params.AllEthashProtocolChanges")
+			}
+		})
+	}
+}
+
 func TestLoadChainConfigWithOverride(t *testing.T) {
 	t.Run("no block in DB, genesis with overrides", func(t *testing.T) {
 		db := rawdb.NewMemoryDatabase()
