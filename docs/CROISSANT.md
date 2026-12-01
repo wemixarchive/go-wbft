@@ -57,13 +57,13 @@ leaves Dalgona unset.
 
 ### Order with Dalgona
 
-Croissant is a required fork in go-wbft. `CheckConfigForkOrder` lists
-`croissantBlock` without `optional`, so a config is rejected when:
+Croissant and Dalgona are required forks in go-wbft. `CheckConfigForkOrder`
+lists both without `optional`, so a config is rejected when:
 
 - `dalgonaBlock` is set and `croissantBlock` is not;
 - `croissantBlock` is later than `dalgonaBlock`;
 - a later fork (`mergeNetsplitBlock`, `shanghaiTime`, `cancunTime`, ...) is set
-  while `croissantBlock` is unset.
+  while either of them is unset.
 
 Croissant may be at the same block as Dalgona, as in the genesis generator and
 the dev and WBFT test configs.

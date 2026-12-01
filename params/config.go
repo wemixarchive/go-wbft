@@ -1132,11 +1132,11 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 		{name: "pangyoBlock", block: c.PangyoBlock, optional: true},
 		{name: "applepieBlock", block: c.ApplepieBlock, optional: true},
 		{name: "briocheBlock", block: c.BriocheBlock, optional: true},
-		// croissantBlock cannot be skipped in go-wbft: Dalgona requires
-		// Croissant at or before it, and no later fork may be enabled while it
-		// is unset.
+		// croissantBlock and dalgonaBlock cannot be skipped in go-wbft: Dalgona
+		// requires Croissant at or before it, and no later fork may be enabled
+		// while either is unset.
 		{name: "croissantBlock", block: c.CroissantBlock},
-		{name: "dalgonaBlock", block: c.DalgonaBlock, optional: true},
+		{name: "dalgonaBlock", block: c.DalgonaBlock},
 		{name: "mergeNetsplitBlock", block: c.MergeNetsplitBlock, optional: true},
 		{name: "shanghaiTime", timestamp: c.ShanghaiTime, optional: true},
 		{name: "cancunTime", timestamp: c.CancunTime, optional: true},

@@ -128,8 +128,8 @@ func TestWemixNetworksScheduleCroissant(t *testing.T) {
 }
 
 // TestCroissantDalgonaOrder checks that CheckConfigForkOrder treats Croissant
-// as a fork that cannot be skipped: Dalgona needs Croissant at or before it,
-// and a later fork needs Croissant.
+// and Dalgona as forks that cannot be skipped: Dalgona needs Croissant at or
+// before it, and a later fork needs both.
 func TestCroissantDalgonaOrder(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
@@ -145,6 +145,7 @@ func TestCroissantDalgonaOrder(t *testing.T) {
 		{"dalgona without croissant", nil, big.NewInt(20), nil, true},
 		{"croissant after dalgona", big.NewInt(30), big.NewInt(20), nil, true},
 		{"later fork without croissant", nil, nil, newUint64(0), true},
+		{"later fork without dalgona", big.NewInt(10), nil, newUint64(0), true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := londonConfig()
