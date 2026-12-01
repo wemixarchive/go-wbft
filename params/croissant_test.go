@@ -127,27 +127,35 @@ func TestWemixNetworksScheduleCroissant(t *testing.T) {
 	}
 }
 
-// TestCroissantOrderNotEnforced checks that CheckConfigForkOrder accepts
-// Croissant before, at or after Dalgona, or unset, because Dalgona carries the
-// Croissant EIPs itself.
-func TestCroissantOrderNotEnforced(t *testing.T) {
+// TestCroissantDalgonaOrder checks that CheckConfigForkOrder treats Croissant
+// as a fork that cannot be skipped: Dalgona needs Croissant at or before it,
+// and a later fork needs Croissant.
+func TestCroissantDalgonaOrder(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
 		croissant *big.Int
 		dalgona   *big.Int
+		shanghai  *uint64
+		wantErr   bool
 	}{
-		{"neither", nil, nil},
-		{"croissant only", big.NewInt(10), nil},
-		{"croissant before dalgona", big.NewInt(10), big.NewInt(20)},
-		{"same block", big.NewInt(10), big.NewInt(10)},
-		{"dalgona without croissant", nil, big.NewInt(20)},
-		{"croissant after dalgona", big.NewInt(30), big.NewInt(20)},
+		{"neither", nil, nil, nil, false},
+		{"croissant only", big.NewInt(10), nil, nil, false},
+		{"croissant before dalgona", big.NewInt(10), big.NewInt(20), nil, false},
+		{"same block", big.NewInt(10), big.NewInt(10), nil, false},
+		{"dalgona without croissant", nil, big.NewInt(20), nil, true},
+		{"croissant after dalgona", big.NewInt(30), big.NewInt(20), nil, true},
+		{"later fork without croissant", nil, nil, newUint64(0), true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := londonConfig()
 			cfg.CroissantBlock = tt.croissant
 			cfg.DalgonaBlock = tt.dalgona
-			if err := cfg.CheckConfigForkOrder(); err != nil {
+			cfg.ShanghaiTime = tt.shanghai
+			err := cfg.CheckConfigForkOrder()
+			if tt.wantErr && err == nil {
+				t.Error("CheckConfigForkOrder() = nil, want an error")
+			}
+			if !tt.wantErr && err != nil {
 				t.Errorf("CheckConfigForkOrder() = %v, want nil", err)
 			}
 		})

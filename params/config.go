@@ -1132,8 +1132,10 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 		{name: "pangyoBlock", block: c.PangyoBlock, optional: true},
 		{name: "applepieBlock", block: c.ApplepieBlock, optional: true},
 		{name: "briocheBlock", block: c.BriocheBlock, optional: true},
-		// croissantBlock is left out: Dalgona carries the Croissant EIPs, so
-		// Croissant may come before, at or after Dalgona, or not at all.
+		// croissantBlock cannot be skipped in go-wbft: Dalgona requires
+		// Croissant at or before it, and no later fork may be enabled while it
+		// is unset.
+		{name: "croissantBlock", block: c.CroissantBlock},
 		{name: "dalgonaBlock", block: c.DalgonaBlock, optional: true},
 		{name: "mergeNetsplitBlock", block: c.MergeNetsplitBlock, optional: true},
 		{name: "shanghaiTime", timestamp: c.ShanghaiTime, optional: true},

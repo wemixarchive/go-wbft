@@ -57,23 +57,29 @@ leaves Dalgona unset.
 
 ### Order with Dalgona
 
-Dalgona carries every Croissant rule: `IsCroissant` holds from the Dalgona
-block on whether or not `croissantBlock` is set. The order of the two forks is
-therefore not enforced. Croissant may come before, at or after Dalgona, or not
-at all, and `CheckConfigForkOrder` leaves `croissantBlock` out of its order
-check. A Croissant block at or after Dalgona changes nothing.
+Croissant is a required fork in go-wbft. `CheckConfigForkOrder` lists
+`croissantBlock` without `optional`, so a config is rejected when:
 
-Before this fork existed, Dalgona alone enabled `PUSH0` and the `CREATE` and
-`CREATE2` part of EIP-3860. The transaction-level part of EIP-3860 and EIP-3651
-were gated by Shanghai, which WEMIX never schedules, so they were off. Dalgona
-now runs all three EIPs in full.
+- `dalgonaBlock` is set and `croissantBlock` is not;
+- `croissantBlock` is later than `dalgonaBlock`;
+- a later fork (`mergeNetsplitBlock`, `shanghaiTime`, `cancunTime`, ...) is set
+  while `croissantBlock` is unset.
 
-A private network that already runs Dalgona without `croissantBlock` changes
-its rules at the first block it processes with this version: creation
-transactions pay the initcode word gas, oversized initcode is rejected and the
-coinbase starts warm. Every node of such a network must upgrade together, and
-a node that re-executes blocks produced by an older version computes different
-gas for them.
+Croissant may be at the same block as Dalgona, as in the genesis generator and
+the dev and WBFT test configs.
+
+The Ethereum network configs (`--goerli`, `--sepolia`, `--holesky` and the
+Ethereum mainnet config) set Shanghai without Croissant and Dalgona, so a node
+started with them stops at genesis setup with `unsupported fork ordering`.
+
+A private network whose genesis sets `dalgonaBlock` without `croissantBlock`
+no longer starts with this version. Once the chain is past Dalgona, adding
+`croissantBlock` (which must be at or before `dalgonaBlock`) is an incompatible
+config change: the node rewinds its chain to the block before the Croissant
+block, and the later blocks are imported again under the Croissant rules. Any
+of those blocks whose result changes under those rules, such as one with a
+contract creation or a coinbase access, no longer validates. Plan the upgrade
+with every node of the network, or restart the network from a new genesis.
 
 ### Renamed genesis keys
 
@@ -159,7 +165,7 @@ merge. Croissant is gated by block number and does not depend on the merge.
 
 | Package | What is checked |
 |---------|-----------------|
-| `params` | block-number gating, `Rules` propagation, compatibility check, Croissant from Dalgona on, no order with Dalgona, mainnet and testnet order, `MaxInitCodeSize` derivation |
+| `params` | block-number gating, `Rules` propagation, compatibility check, Croissant from Dalgona on, Croissant/Dalgona order enforced, mainnet and testnet order, `MaxInitCodeSize` derivation |
 | `core/vm` | PUSH0 and the initcode gas functions in the Croissant set, `0x44` staying `DIFFICULTY`, the Dalgona set leaving the Croissant set unchanged |
 | `core/vm/runtime` | PUSH0 execution, `CREATE`/`CREATE2` size limit, `DIFFICULTY` execution |
 | `core/txpool` | oversized creation transaction rejected from Croissant on |

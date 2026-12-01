@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"math/big"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/davecgh/go-spew/spew"
@@ -36,11 +37,13 @@ import (
 )
 
 func TestInvalidCliqueConfig(t *testing.T) {
-	block := DefaultGoerliGenesisBlock()
-	block.ExtraData = []byte{}
+	// The Goerli genesis fails CheckConfigForkOrder in go-wbft before the
+	// clique check runs, so use a clique config without post-Dalgona forks.
+	block := &Genesis{Config: params.AllCliqueProtocolChanges, ExtraData: []byte{}}
 	db := rawdb.NewMemoryDatabase()
-	if _, err := block.Commit(db, triedb.NewDatabase(db, nil)); err == nil {
-		t.Fatal("Expected error on invalid clique config")
+	_, err := block.Commit(db, triedb.NewDatabase(db, nil))
+	if err == nil || !strings.Contains(err.Error(), "clique") {
+		t.Fatalf("Commit error = %v, want the clique signer error", err)
 	}
 }
 
@@ -52,8 +55,9 @@ func TestSetupGenesis(t *testing.T) {
 // TestPrivateNetworkOverrideForkOrder checks that a node restarted without a
 // genesis on a private network checks the fork order of the stored config with
 // the overrides applied, not of the default config for an unknown genesis
-// hash, and that applying the overrides leaves the shared default
-// (AllEthashProtocolChanges) unchanged.
+// hash. The default (AllEthashProtocolChanges) has no Croissant and Dalgona, so
+// checking it would reject every override on a private network, and applying
+// the overrides to it would change the shared default.
 func TestPrivateNetworkOverrideForkOrder(t *testing.T) {
 	verkleTime := uint64(5678)
 	override := &ChainOverrides{OverrideVerkle: &verkleTime}
@@ -67,6 +71,7 @@ func TestPrivateNetworkOverrideForkOrder(t *testing.T) {
 	}{
 		{"croissant and dalgona, override", big.NewInt(0), big.NewInt(0), override, false},
 		{"croissant and dalgona, no override", big.NewInt(0), big.NewInt(0), nil, false},
+		{"neither, override", nil, nil, override, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			config := *params.TestChainConfig
@@ -107,6 +112,9 @@ func TestLoadChainConfigWithOverride(t *testing.T) {
 		cancunTime := uint64(1234)
 
 		config := *params.TestChainConfig
+		// go-wbft requires Croissant and Dalgona before the overridden fork.
+		config.CroissantBlock = big.NewInt(0)
+		config.DalgonaBlock = big.NewInt(0)
 		genesis := &Genesis{
 			Config:     &config,
 			GasLimit:   4712388,
@@ -130,6 +138,9 @@ func TestLoadChainConfigWithOverride(t *testing.T) {
 
 		config := *params.TestChainConfig
 		config.ChainID = big.NewInt(1337)
+		// go-wbft requires Croissant and Dalgona before the overridden fork.
+		config.CroissantBlock = big.NewInt(0)
+		config.DalgonaBlock = big.NewInt(0)
 		genesis := &Genesis{
 			Config:     &config,
 			GasLimit:   4712388,
@@ -340,15 +351,16 @@ func testSetupGenesis(t *testing.T, scheme string) {
 }
 
 // TestGenesisHashes checks the congruity of default genesis data to
-// corresponding hardcoded genesis hash values.
+// corresponding hardcoded genesis hash values. It covers the WEMIX networks:
+// the Ethereum genesis configs set Shanghai without Croissant and Dalgona and
+// are rejected by CheckConfigForkOrder in go-wbft.
 func TestGenesisHashes(t *testing.T) {
 	for i, c := range []struct {
 		genesis *Genesis
 		want    common.Hash
 	}{
-		{DefaultGenesisBlock(), params.MainnetGenesisHash},
-		{DefaultGoerliGenesisBlock(), params.GoerliGenesisHash},
-		{DefaultSepoliaGenesisBlock(), params.SepoliaGenesisHash},
+		{DefaultWemixMainnetGenesisBlock(), params.WemixMainnetGenesisHash},
+		{DefaultWemixTestnetGenesisBlock(), params.WemixTestnetGenesisHash},
 	} {
 		// Test via MustCommit
 		db := rawdb.NewMemoryDatabase()
@@ -446,6 +458,8 @@ func TestVerkleGenesisCommit(t *testing.T) {
 		LondonBlock:                   big.NewInt(0),
 		ArrowGlacierBlock:             big.NewInt(0),
 		GrayGlacierBlock:              big.NewInt(0),
+		CroissantBlock:                big.NewInt(0), // go-wbft requires Croissant and Dalgona
+		DalgonaBlock:                  big.NewInt(0), // before any later fork
 		MergeNetsplitBlock:            nil,
 		ShanghaiTime:                  &verkleTime,
 		CancunTime:                    &verkleTime,
