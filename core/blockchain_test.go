@@ -4272,7 +4272,9 @@ func TestEIP3651(t *testing.T) {
 	gspec.Config.LondonBlock = common.Big0
 	gspec.Config.TerminalTotalDifficulty = common.Big0
 	gspec.Config.TerminalTotalDifficultyPassed = true
-	gspec.Config.ShanghaiTime = u64(0)
+	// go-wbft gates EIP-3651 by the Croissant block. Shanghai is not used,
+	// because CheckConfigForkOrder rejects it without Croissant and Dalgona.
+	gspec.Config.CroissantBlock = common.Big0
 	signer := types.LatestSigner(gspec.Config)
 
 	_, blocks, _ := GenerateChainWithGenesis(gspec, engine, 1, func(i int, b *BlockGen) {

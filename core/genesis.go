@@ -227,20 +227,20 @@ func applyOverrides(config *params.ChainConfig, overrides *ChainOverrides) {
 	}
 }
 
-func validateCroissantGenesisConfig(config *params.ChainConfig) error {
-	if config != nil && config.CroissantEnabled() && config.CroissantBlock.Sign() == 0 {
-		if err := config.Croissant.CheckValidity(); err != nil {
+func validateDalgonaGenesisConfig(config *params.ChainConfig) error {
+	if config != nil && config.DalgonaEnabled() && config.DalgonaBlock.Sign() == 0 {
+		if err := config.Dalgona.CheckValidity(); err != nil {
 			return fmt.Errorf("Invalid genesis config: %v", err)
 		}
 	}
 	return nil
 }
 
-func initializeCroissantGenesis(genesis *Genesis) error {
-	if genesis == nil || genesis.Config == nil || !genesis.Config.CroissantEnabled() || genesis.Config.CroissantBlock.Sign() != 0 {
+func initializeDalgonaGenesis(genesis *Genesis) error {
+	if genesis == nil || genesis.Config == nil || !genesis.Config.DalgonaEnabled() || genesis.Config.DalgonaBlock.Sign() != 0 {
 		return nil
 	}
-	extraData, err := wbft.CreateInitialExtraData(genesis.Config.Croissant)
+	extraData, err := wbft.CreateInitialExtraData(genesis.Config.Dalgona)
 	if err != nil {
 		return err
 	}
@@ -280,11 +280,11 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 		}
 		applyOverrides(genesis.Config, overrides)
 
-		if err := validateCroissantGenesisConfig(genesis.Config); err != nil {
+		if err := validateDalgonaGenesisConfig(genesis.Config); err != nil {
 			return nil, common.Hash{}, err
 		}
 
-		if err := initializeCroissantGenesis(genesis); err != nil {
+		if err := initializeDalgonaGenesis(genesis); err != nil {
 			return genesis.Config, common.Hash{}, err
 		}
 		block, err := genesis.Commit(db, triedb)
@@ -304,10 +304,10 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 		}
 		applyOverrides(genesis.Config, overrides)
 
-		if err := validateCroissantGenesisConfig(genesis.Config); err != nil {
+		if err := validateDalgonaGenesisConfig(genesis.Config); err != nil {
 			return nil, common.Hash{}, err
 		}
-		if err := initializeCroissantGenesis(genesis); err != nil {
+		if err := initializeDalgonaGenesis(genesis); err != nil {
 			return genesis.Config, stored, err
 		}
 
@@ -325,10 +325,10 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 	// Check whether the genesis block is already written.
 	if genesis != nil {
 		applyOverrides(genesis.Config, overrides)
-		if err := validateCroissantGenesisConfig(genesis.Config); err != nil {
+		if err := validateDalgonaGenesisConfig(genesis.Config); err != nil {
 			return nil, common.Hash{}, err
 		}
-		if err := initializeCroissantGenesis(genesis); err != nil {
+		if err := initializeDalgonaGenesis(genesis); err != nil {
 			return genesis.Config, common.Hash{}, err
 		}
 		hash := genesis.ToBlock().Hash()
@@ -338,25 +338,29 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 	}
 	// Get the existing chain configuration.
 	newcfg := genesis.configOrDefault(stored)
+	storedcfg := rawdb.ReadChainConfig(db, stored)
+	var storedData []byte
+	if storedcfg != nil {
+		storedData, _ = json.Marshal(storedcfg)
+		// Special case: if a private network is being used (no genesis and also
+		// no mainnet hash in the database), we must not apply the
+		// `configOrDefault` chain config as that would be AllProtocolChanges
+		// (applying any new fork on top of an existing private network genesis
+		// block). In that case, only apply the overrides. The stored config is
+		// selected before the fork order check so that the check judges the
+		// config the node actually runs.
+		if genesis == nil && stored != params.MainnetGenesisHash && stored != params.WemixMainnetGenesisHash {
+			newcfg = storedcfg
+		}
+	}
 	applyOverrides(newcfg, overrides)
 	if err := newcfg.CheckConfigForkOrder(); err != nil {
 		return newcfg, common.Hash{}, err
 	}
-	storedcfg := rawdb.ReadChainConfig(db, stored)
 	if storedcfg == nil {
 		log.Warn("Found genesis block without chain config")
 		rawdb.WriteChainConfig(db, stored, newcfg)
 		return newcfg, stored, nil
-	}
-	storedData, _ := json.Marshal(storedcfg)
-	// Special case: if a private network is being used (no genesis and also no
-	// mainnet hash in the database), we must not apply the `configOrDefault`
-	// chain config as that would be AllProtocolChanges (applying any new fork
-	// on top of an existing private network genesis block). In that case, only
-	// apply the overrides.
-	if genesis == nil && stored != params.MainnetGenesisHash && stored != params.WemixMainnetGenesisHash {
-		newcfg = storedcfg
-		applyOverrides(newcfg, overrides)
 	}
 	// Check config compatibility and write the config. Compatibility errors
 	// are returned to the caller unless we're already at block zero.
@@ -399,10 +403,10 @@ func LoadChainConfigWithOverride(db ethdb.Database, genesis *Genesis, overrides 
 	// the provided genesis does not point to a different chain.
 	if genesis != nil {
 		applyOverrides(genesis.Config, overrides)
-		if err := validateCroissantGenesisConfig(genesis.Config); err != nil {
+		if err := validateDalgonaGenesisConfig(genesis.Config); err != nil {
 			return nil, err
 		}
-		if err := initializeCroissantGenesis(genesis); err != nil {
+		if err := initializeDalgonaGenesis(genesis); err != nil {
 			return genesis.Config, err
 		}
 		hash := genesis.ToBlock().Hash()
@@ -413,23 +417,21 @@ func LoadChainConfigWithOverride(db ethdb.Database, genesis *Genesis, overrides 
 
 	// Genesis exists, get the config
 	newcfg := genesis.configOrDefault(stored)
+
+	// Special case: private network - use the stored config. It is selected
+	// before the fork order check so that the check judges the config the node
+	// actually runs, not the default for an unknown genesis hash.
+	if storedcfg := rawdb.ReadChainConfig(db, stored); storedcfg != nil {
+		if genesis == nil && stored != params.MainnetGenesisHash && stored != params.WemixMainnetGenesisHash {
+			newcfg = storedcfg
+		}
+	}
 	applyOverrides(newcfg, overrides)
 
 	// Validate fork order
 	if err := newcfg.CheckConfigForkOrder(); err != nil {
 		return newcfg, err
 	}
-
-	// Check if there's a stored config in the database
-	storedcfg := rawdb.ReadChainConfig(db, stored)
-	if storedcfg != nil {
-		// Special case: private network - use stored config with overrides
-		if genesis == nil && stored != params.MainnetGenesisHash && stored != params.WemixMainnetGenesisHash {
-			newcfg = storedcfg
-			applyOverrides(newcfg, overrides)
-		}
-	}
-
 	return newcfg, nil
 }
 
@@ -716,12 +718,12 @@ func TestGenesisBlock() *Genesis {
 
 // InjectContracts sets WBFT GovContracts to genesis
 func InjectContracts(genesis *Genesis, config *params.ChainConfig) error {
-	transition, err := govwbft.GetGovContractsTransition(config.Croissant.GovContracts)
+	transition, err := govwbft.GetGovContractsTransition(config.Dalgona.GovContracts)
 	if err != nil {
 		return err
 	}
 	if transition == nil {
-		return errors.New("Some or all of the Croissant parameters are missing from the genesis configuration.")
+		return errors.New("Some or all of the Dalgona parameters are missing from the genesis configuration.")
 	}
 	if genesis.Alloc == nil {
 		genesis.Alloc = map[common.Address]types.Account{}

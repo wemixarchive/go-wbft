@@ -60,6 +60,9 @@ func TestGeneratePOSChain(t *testing.T) {
 
 	config.TerminalTotalDifficultyPassed = true
 	config.TerminalTotalDifficulty = common.Big0
+	// go-wbft requires Croissant and Dalgona before any later fork.
+	config.CroissantBlock = common.Big0
+	config.DalgonaBlock = common.Big0
 	config.ShanghaiTime = u64(0)
 	config.CancunTime = u64(0)
 
