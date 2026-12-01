@@ -49,26 +49,30 @@ func TestIsCroissantGating(t *testing.T) {
 	}
 }
 
-// TestIsCroissantFromDalgona checks that Dalgona carries the Croissant EIPs, so
-// IsCroissant holds from the Dalgona block on even when Croissant is unset or
-// scheduled later.
-func TestIsCroissantFromDalgona(t *testing.T) {
-	const dalgona = 100
+// TestIsCroissantIgnoresDalgona checks that IsCroissant reads only the Croissant
+// block. Croissant stays active across the Dalgona block because
+// CheckConfigForkOrder requires Croissant at or before Dalgona, not because
+// IsCroissant looks at Dalgona.
+func TestIsCroissantIgnoresDalgona(t *testing.T) {
+	const croissant, dalgona = 50, 100
+	cfg := &ChainConfig{CroissantBlock: big.NewInt(croissant), DalgonaBlock: big.NewInt(dalgona)}
 	for _, tt := range []struct {
-		name      string
-		croissant *big.Int
-		num       int64
-		want      bool
+		num  int64
+		want bool
 	}{
-		{"croissant unset, before dalgona", nil, dalgona - 1, false},
-		{"croissant unset, at dalgona", nil, dalgona, true},
-		{"croissant after dalgona, at dalgona", big.NewInt(dalgona + 50), dalgona, true},
-		{"croissant before dalgona, between them", big.NewInt(dalgona - 50), dalgona - 1, true},
+		{croissant - 1, false},
+		{croissant, true},
+		{dalgona - 1, true},
+		{dalgona, true},
 	} {
-		cfg := &ChainConfig{CroissantBlock: tt.croissant, DalgonaBlock: big.NewInt(dalgona)}
 		if got := cfg.IsCroissant(big.NewInt(tt.num)); got != tt.want {
-			t.Errorf("%s: IsCroissant(%d) = %v, want %v", tt.name, tt.num, got, tt.want)
+			t.Errorf("IsCroissant(%d) = %v, want %v", tt.num, got, tt.want)
 		}
+	}
+
+	dalgonaOnly := &ChainConfig{DalgonaBlock: big.NewInt(dalgona)}
+	if dalgonaOnly.IsCroissant(big.NewInt(dalgona)) {
+		t.Error("IsCroissant must be false when CroissantBlock is nil, even at Dalgona")
 	}
 }
 

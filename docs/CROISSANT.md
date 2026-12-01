@@ -66,7 +66,8 @@ lists both without `optional`, so a config is rejected when:
   while either of them is unset.
 
 Croissant may be at the same block as Dalgona, as in the genesis generator and
-the dev and WBFT test configs.
+the dev and WBFT test configs. `IsCroissant` reads only `croissantBlock`; the
+order check is what keeps Croissant active from the Dalgona block on.
 
 The Ethereum network configs (`--goerli`, `--sepolia`, `--holesky` and the
 Ethereum mainnet config) set Shanghai without Croissant and Dalgona, so a node
@@ -165,7 +166,7 @@ merge. Croissant is gated by block number and does not depend on the merge.
 
 | Package | What is checked |
 |---------|-----------------|
-| `params` | block-number gating, `Rules` propagation, compatibility check, Croissant from Dalgona on, Croissant/Dalgona order enforced, mainnet and testnet order, `MaxInitCodeSize` derivation |
+| `params` | block-number gating, `IsCroissant` independent of Dalgona, `Rules` propagation, compatibility check, Croissant/Dalgona order enforced, mainnet and testnet order, `MaxInitCodeSize` derivation |
 | `core/vm` | PUSH0 and the initcode gas functions in the Croissant set, `0x44` staying `DIFFICULTY`, the Dalgona set leaving the Croissant set unchanged |
 | `core/vm/runtime` | PUSH0 execution, `CREATE`/`CREATE2` size limit, `DIFFICULTY` execution |
 | `core/txpool` | oversized creation transaction rejected from Croissant on |

@@ -13,9 +13,9 @@ import (
 
 // TestValidateTransactionInitCodeLimit checks that the pool rejects a creation
 // transaction whose initcode exceeds params.MaxInitCodeSize once the head is at
-// Croissant, or at Dalgona when Croissant is unset, and accepts it before.
-// MaxSize is raised above the initcode limit so the size check does not reject
-// the transaction first.
+// Croissant, and accepts it before. The check holds whether or not Dalgona is
+// at the same block. MaxSize is raised above the initcode limit so the size
+// check does not reject the transaction first.
 func TestValidateTransactionInitCodeLimit(t *testing.T) {
 	const forkBlock = 10
 	for _, tt := range []struct {
@@ -24,7 +24,7 @@ func TestValidateTransactionInitCodeLimit(t *testing.T) {
 		dalgona   *big.Int
 	}{
 		{"croissant", big.NewInt(forkBlock), nil},
-		{"dalgona without croissant", nil, big.NewInt(forkBlock)},
+		{"croissant and dalgona at the same block", big.NewInt(forkBlock), big.NewInt(forkBlock)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			config := londonConfig()
