@@ -137,8 +137,12 @@ go-ethereum.
 | EIP-3860 | `txpool.ValidateTransaction` | initcode size check and initcode word gas |
 | EIP-3651 | `StateDB.Prepare` | coinbase added to the access list |
 
-Dalgona keeps its own instruction set, which already contains `PUSH0` and the
-EIP-3860 gas functions.
+The Dalgona instruction set is built on the Croissant set, so it carries `PUSH0`
+and the EIP-3860 gas functions, and adds `PREVRANDAO`, the cancun instructions
+Dalgona supports and EIP-7702. `newDalgonaInstructionSet` calls
+`newCroissantInstructionSet` rather than copying `croissantInstructionSet`,
+because EIP-7702 changes `CALL`, `CALLCODE`, `STATICCALL` and `DELEGATECALL` in
+place and a copy would share them with the Croissant set.
 
 ## Differences from go-ethereum
 
@@ -156,7 +160,7 @@ merge. Croissant is gated by block number and does not depend on the merge.
 | Package | What is checked |
 |---------|-----------------|
 | `params` | block-number gating, `Rules` propagation, compatibility check, Croissant from Dalgona on, no order with Dalgona, mainnet and testnet order, `MaxInitCodeSize` derivation |
-| `core/vm` | PUSH0 and the initcode gas functions in the Croissant set, `0x44` staying `DIFFICULTY` |
+| `core/vm` | PUSH0 and the initcode gas functions in the Croissant set, `0x44` staying `DIFFICULTY`, the Dalgona set leaving the Croissant set unchanged |
 | `core/vm/runtime` | PUSH0 execution, `CREATE`/`CREATE2` size limit, `DIFFICULTY` execution |
 | `core/txpool` | oversized creation transaction rejected from Croissant on |
 | `core/state` | coinbase warmed under Croissant and Shanghai |
@@ -165,6 +169,6 @@ merge. Croissant is gated by block number and does not depend on the merge.
 Run them with:
 
 ```sh
-go test -run 'Croissant|EIP3855|EIP3860|EIP3651|MaxInitCode|InitCodeLimit|WarmCoinbase' \
+go test -run 'Croissant|Dalgona|EIP3855|EIP3860|EIP3651|MaxInitCode|InitCodeLimit|WarmCoinbase' \
   ./params/ ./core/ ./core/state/ ./core/txpool/ ./core/vm/...
 ```

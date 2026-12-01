@@ -32,6 +32,26 @@ func TestEIP3855InCroissantSet(t *testing.T) {
 	}
 }
 
+// TestDalgonaLeavesCroissantSetUnchanged checks that building the Dalgona set on
+// top of the Croissant set does not reach back into the Croissant set. EIP-7702
+// changes the gas functions of CALL, CALLCODE, STATICCALL and DELEGATECALL in
+// place; if the two sets shared operations, Croissant blocks would be charged
+// the Dalgona call gas.
+func TestDalgonaLeavesCroissantSetUnchanged(t *testing.T) {
+	gasOf := func(jt JumpTable, op OpCode) uintptr {
+		return reflect.ValueOf(jt[op].dynamicGas).Pointer()
+	}
+	fresh := newCroissantInstructionSet()
+	for _, op := range []OpCode{CALL, CALLCODE, STATICCALL, DELEGATECALL} {
+		if gasOf(croissantInstructionSet, op) != gasOf(fresh, op) {
+			t.Errorf("%v: the Croissant set has a different dynamic gas function after the Dalgona set was built", op)
+		}
+		if gasOf(dalgonaInstructionSet, op) == gasOf(croissantInstructionSet, op) {
+			t.Errorf("%v: the Dalgona set must use the EIP-7702 dynamic gas function", op)
+		}
+	}
+}
+
 // TestCroissantKeepsLondonOpcodes checks that Croissant only adds to the london
 // set. In particular 0x44 must stay DIFFICULTY: Croissant also runs on go-wemix,
 // whose blocks carry no PREVRANDAO value.

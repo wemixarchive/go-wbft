@@ -129,18 +129,21 @@ func newCroissantInstructionSet() JumpTable {
 	return validate(instructionSet)
 }
 
+// newDalgonaInstructionSet returns the Croissant instructions plus PREVRANDAO,
+// the cancun instructions Dalgona supports and EIP-7702.
+//
+// It calls newCroissantInstructionSet instead of copying croissantInstructionSet:
+// a JumpTable holds operation pointers, and enable7702 below changes CALL,
+// CALLCODE, STATICCALL and DELEGATECALL in place, so a copy would change the
+// Croissant set as well.
 func newDalgonaInstructionSet() JumpTable {
-	instructionSet := newLondonInstructionSet()
+	instructionSet := newCroissantInstructionSet()
 	instructionSet[PREVRANDAO] = &operation{
 		execute:     opRandom,
 		constantGas: GasQuickStep,
 		minStack:    minStack(0, 1),
 		maxStack:    maxStack(0, 1),
 	}
-
-	// shanghai
-	enable3855(&instructionSet) // PUSH0 instruction
-	enable3860(&instructionSet) // Limit and meter initcode
 
 	// cancun
 	// Dalgona does not support blob. (EIP-4844, EIP-7516)
