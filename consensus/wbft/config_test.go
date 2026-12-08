@@ -25,6 +25,7 @@ import (
 	"math/big"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -380,6 +381,30 @@ func TestGetGovContracts(t *testing.T) {
 			if !reflect.DeepEqual(result, test.expectedConfig) {
 				t.Errorf("error in %s:\nexpected: %+v\ngot: %+v\n", test.name, test.expectedConfig, result)
 			}
+		})
+	}
+}
+
+func TestCreateInitialEpochInfo_Stabilizing(t *testing.T) {
+	blsPublicKey := "0x" + strings.Repeat("ab", 48)
+
+	for _, tc := range []struct {
+		name       string
+		validators []common.Address
+		blsKeys    []string
+	}{
+		{"no initial validators", nil, nil},
+		{"one initial validator", []common.Address{common.HexToAddress("0x01")}, []string{blsPublicKey}},
+		{"two initial validators", []common.Address{common.HexToAddress("0x01"), common.HexToAddress("0x02")}, []string{blsPublicKey, blsPublicKey}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := &params.CroissantConfig{Init: &params.WbftInit{Validators: tc.validators, BLSPublicKeys: tc.blsKeys}}
+
+			epochInfo, err := CreateInitialEpochInfo(config)
+
+			assert.NoError(t, err)
+			assert.True(t, epochInfo.Stabilizing, "the initial epoch must start in stabilizing mode")
+			assert.Len(t, epochInfo.Validators, len(tc.validators))
 		})
 	}
 }
