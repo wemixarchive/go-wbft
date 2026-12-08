@@ -254,6 +254,9 @@ func CreateInitialEpochInfo(config *params.CroissantConfig) (*types.EpochInfo, e
 	)
 	stakers = append(stakers, config.Init.Validators...)
 	blsPublicKeys = append(blsPublicKeys, config.Init.BLSPublicKeys...)
+	// Stabilizing is a property of the epoch, not of a validator: set it once, so that it does not
+	// depend on the initial validator set being non-empty.
+	epochInfo.Stabilizing = true
 	for i, addr := range stakers {
 		epochInfo.Stakers = append(epochInfo.Stakers, &types.Staker{
 			Addr:      addr,
@@ -261,7 +264,6 @@ func CreateInitialEpochInfo(config *params.CroissantConfig) (*types.EpochInfo, e
 		})
 		epochInfo.Validators = append(epochInfo.Validators, uint32(i))
 		epochInfo.BLSPublicKeys = append(epochInfo.BLSPublicKeys, hexutil.MustDecode(blsPublicKeys[i]))
-		epochInfo.Stabilizing = true
 	}
 
 	log.Trace("WBFT: initial epoch info", "validators", epochInfo.Validators)
