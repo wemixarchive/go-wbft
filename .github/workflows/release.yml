@@ -23,8 +23,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libjemalloc-dev liblz4-dev libsnappy-dev libzstd-dev libudev-dev
-          # Consider removing this unless strictly necessary:
-          # sudo apt remove -y bzip2 libbz2-dev zlib1g-dev
 
       - name: Build binary
         run: make all
