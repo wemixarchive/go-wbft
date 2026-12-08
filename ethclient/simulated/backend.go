@@ -17,6 +17,8 @@
 package simulated
 
 import (
+	"errors"
+	"math/big"
 	"time"
 
 	"github.com/ethereum/go-ethereum"
@@ -62,7 +64,7 @@ type simClient struct {
 // Backend is a simulated blockchain. You can use it to test your contracts or
 // other code that interacts with the Ethereum chain.
 type Backend struct {
-	eth    *eth.Ethereum
+	node   *node.Node
 	beacon *catalyst.SimulatedBeacon
 	client simClient
 }
@@ -80,9 +82,11 @@ func NewBackend(alloc types.GenesisAlloc, options ...func(nodeConf *node.Config,
 
 	ethConf := ethconfig.Defaults
 	ethConf.Genesis = &core.Genesis{
-		Config:   params.AllDevChainProtocolChanges,
-		GasLimit: ethconfig.Defaults.Miner.GasCeil,
-		Alloc:    alloc,
+		Config:     params.BeaconEthashChainProtocolChanges,
+		GasLimit:   ethconfig.Defaults.Miner.GasCeil,
+		Alloc:      alloc,
+		Difficulty: new(big.Int).SetUint64(1),
+		BaseFee:    big.NewInt(1000000000),
 	}
 	ethConf.SyncMode = downloader.FullSync
 	ethConf.TxPool.NoLocals = true
@@ -90,15 +94,18 @@ func NewBackend(alloc types.GenesisAlloc, options ...func(nodeConf *node.Config,
 	for _, option := range options {
 		option(&nodeConf, &ethConf)
 	}
+
 	// Assemble the Ethereum stack to run the chain with
 	stack, err := node.New(&nodeConf)
 	if err != nil {
 		panic(err) // this should never happen
 	}
+
 	sim, err := newWithNode(stack, &ethConf, 0)
 	if err != nil {
 		panic(err) // this should never happen
 	}
+
 	return sim
 }
 
@@ -129,7 +136,7 @@ func newWithNode(stack *node.Node, conf *eth.Config, blockPeriod uint64) (*Backe
 		return nil, err
 	}
 	return &Backend{
-		eth:    backend,
+		node:   stack,
 		beacon: beacon,
 		client: simClient{ethclient.NewClient(stack.Attach())},
 	}, nil
@@ -142,12 +149,16 @@ func (n *Backend) Close() error {
 		n.client.Close()
 		n.client = simClient{}
 	}
+	var err error
 	if n.beacon != nil {
-		err := n.beacon.Stop()
+		err = n.beacon.Stop()
 		n.beacon = nil
-		return err
 	}
-	return nil
+	if n.node != nil {
+		err = errors.Join(err, n.node.Close())
+		n.node = nil
+	}
+	return err
 }
 
 // Commit seals a block and moves the chain forward to a new empty block.

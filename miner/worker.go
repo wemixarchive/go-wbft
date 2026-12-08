@@ -1,4 +1,5 @@
 // Copyright 2015 The go-ethereum Authors
+// Copyright 2024 The go-wemix-wbft Authors
 // This file is part of the go-ethereum library.
 //
 // The go-ethereum library is free software: you can redistribute it and/or modify
@@ -13,6 +14,7 @@
 //
 // You should have received a copy of the GNU Lesser General Public License
 // along with the go-ethereum library. If not, see <http://www.gnu.org/licenses/>.
+//
 
 package miner
 
@@ -26,15 +28,21 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
+	"github.com/ethereum/go-ethereum/consensus/beacon"
 	"github.com/ethereum/go-ethereum/consensus/misc/eip1559"
 	"github.com/ethereum/go-ethereum/consensus/misc/eip4844"
+	"github.com/ethereum/go-ethereum/consensus/wbft"
+	wbftBackend "github.com/ethereum/go-ethereum/consensus/wbft/backend"
+	"github.com/ethereum/go-ethereum/consensus/wemix"
 	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/holiman/uint256"
@@ -78,6 +86,11 @@ var (
 	errBlockInterruptedByNewHead  = errors.New("new head arrived while building block")
 	errBlockInterruptedByRecommit = errors.New("recommit interrupt while building block")
 	errBlockInterruptedByTimeout  = errors.New("timeout while building block")
+	errSkipMiningBeforeDalgona    = errors.New("skipping block preparation before Dalgona hard fork")
+)
+
+var (
+	commitWorkTimer = metrics.NewRegisteredTimer("consensus/wbft/core/commitwork", nil)
 )
 
 // environment is the worker's current environment and holds all
@@ -94,6 +107,7 @@ type environment struct {
 	receipts []*types.Receipt
 	sidecars []*types.BlobTxSidecar
 	blobs    int
+	size     uint64 // size of the block we are building
 }
 
 // copy creates a deep copy of environment.
@@ -105,6 +119,7 @@ func (env *environment) copy() *environment {
 		coinbase: env.coinbase,
 		header:   types.CopyHeader(env.header),
 		receipts: copyReceipts(env.receipts),
+		size:     env.size,
 	}
 	if env.gasPool != nil {
 		gasPool := *env.gasPool
@@ -117,6 +132,15 @@ func (env *environment) copy() *environment {
 	copy(cpy.sidecars, env.sidecars)
 
 	return cpy
+}
+
+// maxBlockSizeBufferZone is subtracted from params.MaxBlockSize when producing
+// blocks, to stay below the cap after auxiliary data is added into the block.
+const maxBlockSizeBufferZone = 1_000_000
+
+// txFitsSize reports whether the transaction fits into the block size limit.
+func (env *environment) txFitsSize(tx *types.Transaction) bool {
+	return env.size+tx.Size() < params.MaxBlockSize-maxBlockSizeBufferZone
 }
 
 // discard terminates the background prefetcher go-routine. It should
@@ -198,6 +222,7 @@ type worker struct {
 	exitCh             chan struct{}
 	resubmitIntervalCh chan time.Duration
 	resubmitAdjustCh   chan *intervalAdjust
+	readyToCommitCh    chan *big.Int
 
 	wg sync.WaitGroup
 
@@ -240,9 +265,11 @@ type worker struct {
 	skipSealHook func(*task) bool                   // Method to decide whether skipping the sealing.
 	fullTaskHook func()                             // Method to call before pushing the full sealing task.
 	resubmitHook func(time.Duration, time.Duration) // Method to call upon updating resubmitting interval.
+
+	simSyncer *simSyncer
 }
 
-func newWorker(config *Config, chainConfig *params.ChainConfig, engine consensus.Engine, eth Backend, mux *event.TypeMux, isLocalBlock func(header *types.Header) bool, init bool) *worker {
+func newWorker(config *Config, chainConfig *params.ChainConfig, engine consensus.Engine, eth Backend, mux *event.TypeMux, isLocalBlock func(header *types.Header) bool) *worker {
 	worker := &worker{
 		config:             config,
 		chainConfig:        chainConfig,
@@ -265,6 +292,7 @@ func newWorker(config *Config, chainConfig *params.ChainConfig, engine consensus
 		exitCh:             make(chan struct{}),
 		resubmitIntervalCh: make(chan time.Duration),
 		resubmitAdjustCh:   make(chan *intervalAdjust, resubmitAdjustChanSize),
+		readyToCommitCh:    make(chan *big.Int),
 	}
 	// Subscribe for transaction insertion events (whether from network or resurrects)
 	worker.txsSub = eth.TxPool().SubscribeTransactions(worker.txsCh, true)
@@ -272,7 +300,7 @@ func newWorker(config *Config, chainConfig *params.ChainConfig, engine consensus
 	worker.chainHeadSub = eth.BlockChain().SubscribeChainHeadEvent(worker.chainHeadCh)
 
 	// Sanitize recommit interval if the user-specified one is too short.
-	recommit := worker.config.Recommit
+	recommit := worker.config.Recommit.Duration()
 	if recommit < minRecommitInterval {
 		log.Warn("Sanitizing miner recommit interval", "provided", recommit, "updated", minRecommitInterval)
 		recommit = minRecommitInterval
@@ -280,15 +308,19 @@ func newWorker(config *Config, chainConfig *params.ChainConfig, engine consensus
 	worker.recommit = recommit
 
 	// Sanitize the timeout config for creating payload.
-	newpayloadTimeout := worker.config.NewPayloadTimeout
+	newpayloadTimeout := worker.config.NewPayloadTimeout.Duration()
 	if newpayloadTimeout == 0 {
 		log.Warn("Sanitizing new payload timeout to default", "provided", newpayloadTimeout, "updated", DefaultConfig.NewPayloadTimeout)
-		newpayloadTimeout = DefaultConfig.NewPayloadTimeout
+		newpayloadTimeout = DefaultConfig.NewPayloadTimeout.Duration()
 	}
 	if newpayloadTimeout < time.Millisecond*100 {
 		log.Warn("Low payload timeout may cause high amount of non-full blocks", "provided", newpayloadTimeout, "default", DefaultConfig.NewPayloadTimeout)
 	}
 	worker.newpayloadTimeout = newpayloadTimeout
+
+	if worker.config.SimulatedEnabled {
+		worker.simSyncer = newSimSyncer(worker)
+	}
 
 	worker.wg.Add(4)
 	go worker.mainLoop()
@@ -296,10 +328,6 @@ func newWorker(config *Config, chainConfig *params.ChainConfig, engine consensus
 	go worker.resultLoop()
 	go worker.taskLoop()
 
-	// Submit first work to initialize pending state.
-	if init {
-		worker.startCh <- struct{}{}
-	}
 	return worker
 }
 
@@ -372,14 +400,36 @@ func (w *worker) pendingBlockAndReceipts() (*types.Block, types.Receipts) {
 	return w.snapshotBlock, w.snapshotReceipts
 }
 
+func (w *worker) readyToCommit(waitTime time.Duration, round *big.Int) {
+	if w.config.SimulatedEnabled {
+		w.readyToCommitCh <- round
+	} else {
+		go func() {
+			time.Sleep(waitTime)
+			w.readyToCommitCh <- round
+		}()
+	}
+}
+
 // start sets the running status as 1 and triggers new work submitting.
 func (w *worker) start() {
 	w.running.Store(true)
+	if wbftEngine, ok := w.engine.(*wbftBackend.Backend); ok {
+		wbftEngine.Start(w.chain, w.chain.CurrentFullBlock, rawdb.HasBadBlock, w.readyToCommit)
+	} else if wemixEngine, ok := w.engine.(*wemix.DalgonaConsensus); ok {
+		wemixEngine.Start(w.chainConfig, w.chain, w.chain.CurrentFullBlock, w.eth.BlockChain().SubscribeChainHeadEvent, w.readyToCommit)
+	}
 	w.startCh <- struct{}{}
 }
 
 // stop sets the running status as 0.
 func (w *worker) stop() {
+	if wbftEngine, ok := w.engine.(*wbftBackend.Backend); ok {
+		wbftEngine.Stop()
+	} else if wemixEngine, ok := w.engine.(*wemix.DalgonaConsensus); ok {
+		wemixEngine.Stop()
+	}
+
 	w.running.Store(false)
 }
 
@@ -393,6 +443,11 @@ func (w *worker) isRunning() bool {
 func (w *worker) close() {
 	w.running.Store(false)
 	close(w.exitCh)
+
+	if w.config.SimulatedEnabled {
+		w.simSyncer.close()
+	}
+
 	w.wg.Wait()
 }
 
@@ -420,6 +475,15 @@ func recalcRecommit(minRecommit, prev time.Duration, target float64, inc bool) t
 
 // newWorkLoop is a standalone goroutine to submit new sealing work upon received events.
 func (w *worker) newWorkLoop(recommit time.Duration) {
+	if w.chainConfig.Dalgona == nil {
+		w.newWorkLoopOrigin(recommit)
+	} else {
+		w.newWorkLoopWBFT()
+	}
+}
+
+// newWorkLoopOrigin is a standalone goroutine to submit new sealing work upon received events.
+func (w *worker) newWorkLoopOrigin(recommit time.Duration) {
 	defer w.wg.Done()
 	var (
 		interrupt   *atomic.Int32
@@ -516,6 +580,81 @@ func (w *worker) newWorkLoop(recommit time.Duration) {
 	}
 }
 
+// newWorkLoopWBFT is a standalone goroutine to submit new sealing work upon received events for WBFT.
+func (w *worker) newWorkLoopWBFT() {
+	defer w.wg.Done()
+	var (
+		interrupt *atomic.Int32
+	)
+
+	// commit aborts in-flight transaction execution with given signal and resubmits a new one.
+	commit := func(s int32) {
+		if interrupt != nil {
+			interrupt.Store(s)
+		}
+		interrupt = new(atomic.Int32)
+		select {
+		case w.newWorkCh <- &newWorkReq{interrupt: interrupt, timestamp: time.Now().Unix()}:
+		case <-w.exitCh:
+			return
+		}
+		w.newTxs.Store(0)
+	}
+
+	// clearPending cleans the stale pending tasks.
+	clearPending := func(number uint64) {
+		w.pendingMu.Lock()
+		for h, t := range w.pendingTasks {
+			if t.block.NumberU64()+staleThreshold <= number {
+				delete(w.pendingTasks, h)
+			}
+		}
+		w.pendingMu.Unlock()
+	}
+
+	for {
+		select {
+		case <-w.startCh:
+			clearPending(w.chain.CurrentBlock().Number.Uint64())
+
+		case head := <-w.chainHeadCh:
+			var handler consensus.Handler
+			if handler, _ = w.engine.(consensus.Handler); handler == nil {
+				if beacon, ok := w.engine.(*beacon.Beacon); ok {
+					handler, _ = beacon.InnerEngine().(consensus.Handler)
+				}
+			}
+			if handler == nil {
+				panic(fmt.Errorf("invalid engine"))
+			}
+
+			err := handler.NewChainHead()
+			clearPending(head.Block.NumberU64())
+			if errors.Is(err, wbft.ErrStoppedEngine) {
+				// If WBFT engine is running, we don't need to commit new work here because
+				// it will triggered by readyToCommitCh
+				commit(commitInterruptNewHead)
+			}
+
+		case round := <-w.readyToCommitCh:
+			if round.Uint64() == 0 {
+				commit(commitInterruptNewHead)
+			} else {
+				commit(commitInterruptResubmit)
+			}
+
+		case <-w.resubmitIntervalCh:
+			log.Warn("resubmitInterval is not used in WBFT")
+
+		case <-w.resubmitAdjustCh:
+			log.Trace("ResubmitAdjust is not used in WBFT")
+
+		case <-w.exitCh:
+			return
+		}
+	}
+}
+
 // mainLoop is responsible for generating and submitting sealing work based on
 // the received event. It can support two modes: automatically generate task and
 // submit it or return task according to given parameters for various proposes.
@@ -532,6 +671,10 @@ func (w *worker) mainLoop() {
 	for {
 		select {
 		case req := <-w.newWorkCh:
+			if w.config.SimulatedEnabled {
+				w.simSyncer.queueCommitReq(req)
+				continue
+			}
 			w.commitWork(req.interrupt, req.timestamp)
 
 		case req := <-w.getWorkCh:
@@ -708,7 +851,6 @@ func (w *worker) resultLoop() {
 
 			// Broadcast the block and announce chain insertion event
 			w.mux.Post(core.NewMinedBlockEvent{Block: block})
-
 		case <-w.exitCh:
 			return
 		}
@@ -731,6 +873,7 @@ func (w *worker) makeEnv(parent *types.Header, header *types.Header, coinbase co
 		state:    state,
 		coinbase: coinbase,
 		header:   header,
+		size:     uint64(header.Size()),
 	}
 	// Keep track of transactions which return errors so they can be removed
 	env.tcount = 0
@@ -763,6 +906,7 @@ func (w *worker) commitTransaction(env *environment, tx *types.Transaction) ([]*
 	}
 	env.txs = append(env.txs, tx)
 	env.receipts = append(env.receipts, receipt)
+	env.size += tx.Size()
 	return receipt.Logs, nil
 }
 
@@ -782,10 +926,12 @@ func (w *worker) commitBlobTransaction(env *environment, tx *types.Transaction) 
 	if err != nil {
 		return nil, err
 	}
-	env.txs = append(env.txs, tx.WithoutBlobTxSidecar())
+	txNoBlob := tx.WithoutBlobTxSidecar()
+	env.txs = append(env.txs, txNoBlob)
 	env.receipts = append(env.receipts, receipt)
 	env.sidecars = append(env.sidecars, sc)
 	env.blobs += len(sc.Blobs)
+	env.size += txNoBlob.Size()
 	*env.header.BlobGasUsed += receipt.BlobGasUsed
 	return receipt.Logs, nil
 }
@@ -870,6 +1016,11 @@ func (w *worker) commitTransactions(env *environment, plainTxs, blobTxs *transac
 			log.Trace("Ignoring evicted transaction", "hash", ltx.Hash)
 			txs.Pop()
 			continue
+		}
+		// If including the transaction would push the block over the size cap,
+		// stop packing any further transactions (EIP-7934).
+		if !env.txFitsSize(tx) {
+			break
 		}
 		// Error may be ignored here. The error has already been checked
 		// during transaction acceptance is the transaction pool.
@@ -997,6 +1148,11 @@ func (w *worker) prepareWork(genParams *generateParams) (*environment, error) {
 		header.ExcessBlobGas = &excessBlobGas
 		header.ParentBeaconRoot = genParams.beaconRoot
 	}
+
+	if w.chainConfig.DalgonaBlock != nil && !w.chainConfig.IsDalgona(header.Number) {
+		// If we are not in the Dalgona phase, we don't prepare a block
+		return nil, errSkipMiningBeforeDalgona
+	}
 	// Run the consensus preparation with the default or customized consensus engine.
 	if err := w.engine.Prepare(w.chain, header); err != nil {
 		log.Error("Failed to prepare header for sealing", "err", err)
@@ -1077,14 +1233,25 @@ func (w *worker) fillTransactions(interrupt *atomic.Int32, env *environment) err
 }
 
 // generateWork generates a sealing block based on the given parameters.
-func (w *worker) generateWork(params *generateParams) *newPayloadResult {
-	work, err := w.prepareWork(params)
+func (w *worker) generateWork(genParams *generateParams) *newPayloadResult {
+	work, err := w.prepareWork(genParams)
 	if err != nil {
 		return &newPayloadResult{err: err}
 	}
 	defer work.discard()
 
-	if !params.noTxs {
+	// Check withdrawals fit max block size.
+	// Due to the cap on withdrawal count, this can actually never happen, but we still
+	// need to check to ensure the CL notices there's a problem if the withdrawal cap is
+	// ever lifted (EIP-7934).
+	maxBlockSize := params.MaxBlockSize - maxBlockSizeBufferZone
+	if genParams.withdrawals.Size() > maxBlockSize {
+		return &newPayloadResult{err: errors.New("withdrawals exceed max block size")}
+	}
+	// Also add size of withdrawals to work block size.
+	work.size += uint64(genParams.withdrawals.Size())
+
+	if !genParams.noTxs {
 		interrupt := new(atomic.Int32)
 		timer := time.AfterFunc(w.newpayloadTimeout, func() {
 			interrupt.Store(commitInterruptTimeout)
@@ -1096,7 +1263,7 @@ func (w *worker) generateWork(params *generateParams) *newPayloadResult {
 			log.Warn("Block building is interrupted", "allowance", common.PrettyDuration(w.newpayloadTimeout))
 		}
 	}
-	block, err := w.engine.FinalizeAndAssemble(w.chain, work.header, work.state, work.txs, nil, work.receipts, params.withdrawals)
+	block, err := w.engine.FinalizeAndAssemble(w.chain, work.header, work.state, work.txs, nil, work.receipts, genParams.withdrawals)
 	if err != nil {
 		return &newPayloadResult{err: err}
 	}
@@ -1130,6 +1297,9 @@ func (w *worker) commitWork(interrupt *atomic.Int32, timestamp int64) {
 		coinbase:  coinbase,
 	})
 	if err != nil {
+		if !errors.Is(err, errSkipMiningBeforeDalgona) {
+			log.Error("Fail to prepare work", "err", err)
+		}
 		return
 	}
 	// Fill pending transactions from the txpool into the block.
@@ -1162,8 +1332,11 @@ func (w *worker) commitWork(interrupt *atomic.Int32, timestamp int64) {
 		return
 	}
 	// Submit the generated block for consensus sealing.
-	w.commit(work.copy(), w.fullTaskHook, true, start)
-
+	err = w.commit(work.copy(), w.fullTaskHook, true, start)
+	if err != nil {
+		log.Error("Fail to commit work", "err", err)
+		return
+	}
 	// Swap out the old work with the new one, terminating any leftover
 	// prefetcher processes in the mean time and starting a new one.
 	if w.current != nil {
@@ -1184,6 +1357,7 @@ func (w *worker) commit(env *environment, interval func(), update bool, start ti
 		// Create a local environment copy, avoid the data race with snapshot state.
 		// https://github.com/ethereum/go-ethereum/issues/24299
 		env := env.copy()
+
 		// Withdrawals are set to nil here, because this is only called in PoW.
 		block, err := w.engine.FinalizeAndAssemble(w.chain, env.header, env.state, env.txs, nil, env.receipts, nil)
 		if err != nil {
@@ -1198,6 +1372,7 @@ func (w *worker) commit(env *environment, interval func(), update bool, start ti
 				log.Info("Commit new sealing work", "number", block.Number(), "sealhash", w.engine.SealHash(block.Header()),
 					"txs", env.tcount, "gas", block.GasUsed(), "fees", feesInEther,
 					"elapsed", common.PrettyDuration(time.Since(start)))
+				commitWorkTimer.Update(time.Since(start))
 
 			case <-w.exitCh:
 				log.Info("Worker has exited")

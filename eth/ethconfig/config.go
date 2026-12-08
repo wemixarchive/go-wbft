@@ -1,4 +1,5 @@
 // Copyright 2021 The go-ethereum Authors
+// Copyright 2024 The go-wemix-wbft Authors
 // This file is part of the go-ethereum library.
 //
 // The go-ethereum library is free software: you can redistribute it and/or modify
@@ -13,12 +14,16 @@
 //
 // You should have received a copy of the GNU Lesser General Public License
 // along with the go-ethereum library. If not, see <http://www.gnu.org/licenses/>.
+//
 
 // Package ethconfig contains the configuration of the ETH and LES protocols.
 package ethconfig
 
 import (
+	"crypto/ecdsa"
 	"errors"
+	"math/big"
+	"sort"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -26,6 +31,10 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/beacon"
 	"github.com/ethereum/go-ethereum/consensus/clique"
 	"github.com/ethereum/go-ethereum/consensus/ethash"
+	"github.com/ethereum/go-ethereum/consensus/wbft"
+	wbftBackend "github.com/ethereum/go-ethereum/consensus/wbft/backend"
+	"github.com/ethereum/go-ethereum/consensus/wemix"
+	"github.com/ethereum/go-ethereum/consensus/wpoa"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/txpool/blobpool"
 	"github.com/ethereum/go-ethereum/core/txpool/legacypool"
@@ -34,6 +43,7 @@ import (
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/miner"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/wemixgov"
 )
 
 // FullNodeGPO contains default gasprice oracle settings for full node.
@@ -48,23 +58,28 @@ var FullNodeGPO = gasprice.Config{
 
 // Defaults contains default settings for use on the Ethereum main net.
 var Defaults = Config{
-	SyncMode:           downloader.SnapSync,
+	//SyncMode: downloader.SnapSync,
+	// make full sync the default sync mode in wbft (as opposed to upstream gwemix)
+	SyncMode:       downloader.FullSync,
+	ForceSyncCycle: common.Duration(10 * time.Second), // Time interval to force syncs, even if few peers are available
+	TdSyncInterval: common.Duration(10 * time.Second), // Time interval to verify TD changes and detect sync stalling
+
 	NetworkId:          0, // enable auto configuration of networkID == chainID
-	TxLookupLimit:      2350000,
-	TransactionHistory: 2350000,
+	TxLookupLimit:      31536000,
+	TransactionHistory: 31536000,
 	StateHistory:       params.FullImmutabilityThreshold,
 	LightPeers:         100,
 	DatabaseCache:      512,
 	TrieCleanCache:     154,
 	TrieDirtyCache:     256,
-	TrieTimeout:        60 * time.Minute,
+	TrieTimeout:        common.Duration(60 * time.Minute),
 	SnapshotCache:      102,
 	FilterLogCacheSize: 32,
 	Miner:              miner.DefaultConfig,
 	TxPool:             legacypool.DefaultConfig,
 	BlobPool:           blobpool.DefaultConfig,
 	RPCGasCap:          50000000,
-	RPCEVMTimeout:      5 * time.Second,
+	RPCEVMTimeout:      common.Duration(5 * time.Second),
 	GPO:                FullNodeGPO,
 	RPCTxFeeCap:        1, // 1 ether
 }
@@ -81,6 +96,9 @@ type Config struct {
 	// zero, the chain ID is used as network ID.
 	NetworkId uint64
 	SyncMode  downloader.SyncMode
+
+	ForceSyncCycle common.Duration `toml:"ForceSyncCycle"`
+	TdSyncInterval common.Duration `toml:"TdSyncInterval"`
 
 	// This can be set to list of enrtree:// URLs which will be queried for
 	// for nodes to connect to.
@@ -101,7 +119,7 @@ type Config struct {
 	StateScheme string `toml:",omitempty"`
 
 	// RequiredBlocks is a set of block number -> hash mappings which must be in the
-	// canonical chain of all remote peers. Setting the option makes geth verify the
+	// canonical chain of all remote peers. Setting the option makes gwemix verify the
 	// presence of these blocks for every new peer connection.
 	RequiredBlocks map[uint64]common.Hash `toml:"-"`
 
@@ -121,7 +139,7 @@ type Config struct {
 
 	TrieCleanCache int
 	TrieDirtyCache int
-	TrieTimeout    time.Duration
+	TrieTimeout    common.Duration `toml:"TrieTimeout"`
 	SnapshotCache  int
 	Preimages      bool
 
@@ -148,7 +166,7 @@ type Config struct {
 	RPCGasCap uint64
 
 	// RPCEVMTimeout is the global timeout for eth-call.
-	RPCEVMTimeout time.Duration
+	RPCEVMTimeout common.Duration `toml:"RPCEVMTimeout"`
 
 	// RPCTxFeeCap is the global transaction fee(price * gaslimit) cap for
 	// send-transaction variants. The unit is ether.
@@ -164,16 +182,117 @@ type Config struct {
 // CreateConsensusEngine creates a consensus engine for the given chain config.
 // Clique is allowed for now to live standalone, but ethash is forbidden and can
 // only exist on already merged networks.
-func CreateConsensusEngine(config *params.ChainConfig, db ethdb.Database) (consensus.Engine, error) {
+func CreateConsensusEngine(govCli wemixgov.GovBackend, config *params.ChainConfig, privKey *ecdsa.PrivateKey, db ethdb.Database) (consensus.Engine, error) {
 	// If proof-of-authority is requested, set it up
 	if config.Clique != nil {
+		if config.TerminalTotalDifficulty == nil {
+			// clique engine without supporting beacon logic
+			return clique.New(config.Clique, db), nil
+		}
 		return beacon.New(clique.New(config.Clique, db)), nil
 	}
+
+	if config.DalgonaEnabled() {
+		wbftCfg := new(wbft.Config)
+		err := SetConfigFromChainConfig(wbftCfg, config)
+
+		if err != nil {
+			return nil, err
+		}
+
+		if config.DalgonaBlock.Cmp(common.Big1) >= 0 {
+			return wemix.NewDalgonaEngine(wpoa.NewWemixPoAEngine(govCli), wbftCfg, privKey, db), nil
+		}
+		return wbftBackend.New(wbftCfg, privKey, db), nil
+	}
+
 	// If defaulting to proof-of-work, enforce an already merged network since
 	// we cannot run PoW algorithms anymore, so we cannot even follow a chain
 	// not coordinated by a beacon node.
 	if !config.TerminalTotalDifficultyPassed {
+		// no beacon and pure ethash faker
+		return ethash.NewFaker(), nil
+	}
+	return beacon.New(ethash.NewFaker()), nil
+}
+
+func SetConfigFromChainConfig(wbftCfg *wbft.Config, chainCfg *params.ChainConfig) error {
+	config := chainCfg.Dalgona.WBFT
+	if config.RequestTimeoutSeconds != 0 {
+		wbftCfg.RequestTimeout = config.RequestTimeoutSeconds * 1000
+	}
+	if config.BlockPeriodSeconds != 0 {
+		wbftCfg.BlockPeriod = config.BlockPeriodSeconds
+	}
+	if config.EpochLength != 0 {
+		wbftCfg.Epoch = config.EpochLength
+	}
+	if config.AllowedFutureBlockTime != 0 {
+		wbftCfg.AllowedFutureBlockTime = config.AllowedFutureBlockTime
+	}
+	wbftCfg.BlockReward = config.BlockReward
+	wbftCfg.BlockRewardBeneficiary = config.BlockRewardBeneficiary
+
+	if config.ProposerPolicy != nil {
+		wbftCfg.ProposerPolicy = wbft.NewProposerPolicy(wbft.ProposerPolicyId(*config.ProposerPolicy))
+	}
+	if config.TargetValidators != nil {
+		wbftCfg.TargetValidators = *config.TargetValidators
+	}
+	if config.MaxRequestTimeoutSeconds != nil {
+		wbftCfg.MaxRequestTimeoutSeconds = *config.MaxRequestTimeoutSeconds
+	}
+	if config.StabilizingStakersThreshold != nil {
+		wbftCfg.StabilizingStakersThreshold = *config.StabilizingStakersThreshold
+	}
+	if config.UseNCP != nil {
+		wbftCfg.UseNCP = *config.UseNCP
+	}
+
+	hfTransitionBlocks := make(map[*big.Int]bool)
+
+	//add hardforks that includes wbft config after dalgona here like :
+	// transition := params.Transition{
+	// 	Block:      chainCfg.DalgonaBlock,
+	// 	WBFTConfig: chainCfg.Dalgona.WBFT,
+	// }
+	// wbftCfg.Transitions = append(wbftCfg.Transitions, transition)
+	// hfTransitionBlocks[chainCfg.DalgonaBlock] = true
+
+	if len(chainCfg.Transitions) > 0 {
+		for _, t := range chainCfg.Transitions {
+			if hfTransitionBlocks[t.Block] {
+				return errors.New("hardfork transition block already exists")
+			}
+			wbftCfg.Transitions = append(wbftCfg.Transitions, t)
+		}
+	}
+
+	sort.Slice(wbftCfg.Transitions, func(i, j int) bool {
+		if wbftCfg.Transitions[i].Block == nil {
+			return false
+		}
+		if wbftCfg.Transitions[j].Block == nil {
+			return true
+		}
+		return wbftCfg.Transitions[i].Block.Cmp(wbftCfg.Transitions[j].Block) < 0
+	})
+
+	wbftCfg.GovContractUpgrades = append(wbftCfg.GovContractUpgrades, params.Upgrade{Block: chainCfg.DalgonaBlock, GovContracts: chainCfg.Dalgona.GovContracts})
+	// add hardforks that includes govContracts after dalgona here like :
+	// wbftCfg.GovContractUpgrades = append(wbftCfg.GovContractUpgrades, params.Upgrade{Block: chainCfg.DalgonaBlock, GovContracts: chainCfg.Dalgona.GovContracts})
+	return nil
+}
+
+func CreateEthashFakeEngine(config *params.ChainConfig) (consensus.Engine, error) {
+	if !config.TerminalTotalDifficultyPassed {
 		return nil, errors.New("ethash is only supported as a historical component of already merged networks")
 	}
 	return beacon.New(ethash.NewFaker()), nil
+}
+
+func CreateFakeConsensusEngine(prvKey *ecdsa.PrivateKey, govCli wemixgov.GovBackend, config *params.ChainConfig, db ethdb.Database) (consensus.Engine, error) {
+	// If proof-of-authority is requested, set it up
+	engine := wpoa.NewWemixFakeEngine(prvKey, govCli)
+	return beacon.New(engine), nil
 }

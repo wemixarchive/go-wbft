@@ -20,7 +20,7 @@ import (
 	crand "crypto/rand"
 	"fmt"
 	"os"
-	"path"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -39,7 +39,7 @@ func makeJWTSecret() (string, [32]byte, error) {
 	if _, err := crand.Read(secret[:]); err != nil {
 		return "", secret, fmt.Errorf("failed to create jwt secret: %v", err)
 	}
-	jwtPath := path.Join(os.TempDir(), "jwt_secret")
+	jwtPath := filepath.Join(os.TempDir(), "jwt_secret")
 	if err := os.WriteFile(jwtPath, []byte(hexutil.Encode(secret[:])), 0600); err != nil {
 		return "", secret, fmt.Errorf("failed to prepare jwt secret file: %v", err)
 	}
@@ -53,7 +53,7 @@ func TestEthSuite(t *testing.T) {
 	}
 	geth, err := runGeth("./testdata", jwtPath)
 	if err != nil {
-		t.Fatalf("could not run geth: %v", err)
+		t.Fatalf("could not run gwemix: %v", err)
 	}
 	defer geth.Close()
 
@@ -81,7 +81,7 @@ func TestSnapSuite(t *testing.T) {
 	}
 	geth, err := runGeth("./testdata", jwtPath)
 	if err != nil {
-		t.Fatalf("could not run geth: %v", err)
+		t.Fatalf("could not run gwemix: %v", err)
 	}
 	defer geth.Close()
 
@@ -99,7 +99,7 @@ func TestSnapSuite(t *testing.T) {
 	}
 }
 
-// runGeth creates and starts a geth node
+// runGeth creates and starts a gwemix node
 func runGeth(dir string, jwtPath string) (*node.Node, error) {
 	stack, err := node.New(&node.Config{
 		AuthAddr: "127.0.0.1",
@@ -121,10 +121,6 @@ func runGeth(dir string, jwtPath string) (*node.Node, error) {
 		stack.Close()
 		return nil, err
 	}
-	if err = stack.Start(); err != nil {
-		stack.Close()
-		return nil, err
-	}
 	return stack, nil
 }
 
@@ -139,7 +135,7 @@ func setupGeth(stack *node.Node, dir string) error {
 		DatabaseCache:  10,
 		TrieCleanCache: 10,
 		TrieDirtyCache: 16,
-		TrieTimeout:    60 * time.Minute,
+		TrieTimeout:    common.Duration(60 * time.Minute),
 		SnapshotCache:  10,
 	})
 	if err != nil {
@@ -148,6 +144,13 @@ func setupGeth(stack *node.Node, dir string) error {
 	if err := catalyst.Register(stack, backend); err != nil {
 		return fmt.Errorf("failed to register catalyst service: %v", err)
 	}
+
+	if err = stack.Start(); err != nil {
+		stack.Close()
+		return err
+	}
+
+	// the `node` should be started before `InsertChain`
 	_, err = backend.BlockChain().InsertChain(chain.blocks[1:])
 	return err
 }

@@ -17,11 +17,14 @@
 package eth
 
 import (
+	"errors"
 	"math"
 	"math/big"
 	"math/rand"
+	"reflect"
 	"testing"
 
+	"github.com/davecgh/go-spew/spew"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/beacon"
@@ -37,6 +40,8 @@ import (
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/ethereum/go-ethereum/trie"
 )
 
 var (
@@ -275,6 +280,34 @@ func testGetBlockHeaders(t *testing.T, protocol uint) {
 				backend.chain.GetBlockByNumber(0).Hash(),
 			},
 		},
+		// Check a corner case where skipping causes overflow with reverse=false
+		{
+			&GetBlockHeadersRequest{Origin: HashOrNumber{Number: 1}, Amount: 2, Reverse: false, Skip: math.MaxUint64 - 1},
+			[]common.Hash{
+				backend.chain.GetBlockByNumber(1).Hash(),
+			},
+		},
+		// Check a corner case where skipping causes overflow with reverse=true
+		{
+			&GetBlockHeadersRequest{Origin: HashOrNumber{Number: 1}, Amount: 2, Reverse: true, Skip: math.MaxUint64 - 1},
+			[]common.Hash{
+				backend.chain.GetBlockByNumber(1).Hash(),
+			},
+		},
+		// Check another corner case where skipping causes overflow with reverse=false
+		{
+			&GetBlockHeadersRequest{Origin: HashOrNumber{Number: 1}, Amount: 2, Reverse: false, Skip: math.MaxUint64},
+			[]common.Hash{
+				backend.chain.GetBlockByNumber(1).Hash(),
+			},
+		},
+		// Check another corner case where skipping causes overflow with reverse=true
+		{
+			&GetBlockHeadersRequest{Origin: HashOrNumber{Number: 1}, Amount: 2, Reverse: true, Skip: math.MaxUint64},
+			[]common.Hash{
+				backend.chain.GetBlockByNumber(1).Hash(),
+			},
+		},
 		// Check a corner case where skipping overflow loops back into the chain start
 		{
 			&GetBlockHeadersRequest{Origin: HashOrNumber{Hash: backend.chain.GetBlockByNumber(3).Hash()}, Amount: 2, Reverse: false, Skip: math.MaxUint64 - 1},
@@ -311,8 +344,8 @@ func testGetBlockHeaders(t *testing.T, protocol uint) {
 			GetBlockHeadersRequest: tt.query,
 		})
 		if err := p2p.ExpectMsg(peer.app, BlockHeadersMsg, &BlockHeadersPacket{
-			RequestId:           123,
-			BlockHeadersRequest: headers,
+			RequestId: 123,
+			List:      encodeRL(headers),
 		}); err != nil {
 			t.Errorf("test %d: headers mismatch: %v", i, err)
 		}
@@ -325,7 +358,7 @@ func testGetBlockHeaders(t *testing.T, protocol uint) {
 					RequestId:              456,
 					GetBlockHeadersRequest: tt.query,
 				})
-				expected := &BlockHeadersPacket{RequestId: 456, BlockHeadersRequest: headers}
+				expected := &BlockHeadersPacket{RequestId: 456, List: encodeRL(headers)}
 				if err := p2p.ExpectMsg(peer.app, BlockHeadersMsg, expected); err != nil {
 					t.Errorf("test %d by hash: headers mismatch: %v", i, err)
 				}
@@ -341,16 +374,17 @@ func testGetBlockBodies(t *testing.T, protocol uint) {
 	t.Parallel()
 
 	gen := func(n int, g *core.BlockGen) {
-		if n%2 == 0 {
-			w := &types.Withdrawal{
-				Address: common.Address{0xaa},
-				Amount:  42,
-			}
-			g.AddWithdrawal(w)
-		}
+		// No support Shanghai Fork
+		// if n%2 == 0 {
+		// 	w := &types.Withdrawal{
+		// 		Address: common.Address{0xaa},
+		// 		Amount:  42,
+		// 	}
+		// 	g.AddWithdrawal(w)
+		// }
 	}
 
-	backend := newTestBackendWithGenerator(maxBodiesServe+15, true, gen)
+	backend := newTestBackendWithGenerator(maxBodiesServe+15, false, gen)
 	defer backend.close()
 
 	peer, _ := newTestPeer("peer", protocol, backend)
@@ -388,7 +422,7 @@ func testGetBlockBodies(t *testing.T, protocol uint) {
 		// Collect the hashes to request, and the response to expect
 		var (
 			hashes []common.Hash
-			bodies []*BlockBody
+			bodies []BlockBody
 			seen   = make(map[int64]bool)
 		)
 		for j := 0; j < tt.random; j++ {
@@ -400,7 +434,7 @@ func testGetBlockBodies(t *testing.T, protocol uint) {
 					block := backend.chain.GetBlockByNumber(uint64(num))
 					hashes = append(hashes, block.Hash())
 					if len(bodies) < tt.expected {
-						bodies = append(bodies, &BlockBody{Transactions: block.Transactions(), Uncles: block.Uncles(), Withdrawals: block.Withdrawals()})
+						bodies = append(bodies, encodeBody(block))
 					}
 					break
 				}
@@ -410,7 +444,7 @@ func testGetBlockBodies(t *testing.T, protocol uint) {
 			hashes = append(hashes, hash)
 			if tt.available[j] && len(bodies) < tt.expected {
 				block := backend.chain.GetBlockByHash(hash)
-				bodies = append(bodies, &BlockBody{Transactions: block.Transactions(), Uncles: block.Uncles(), Withdrawals: block.Withdrawals()})
+				bodies = append(bodies, encodeBody(block))
 			}
 		}
 
@@ -420,11 +454,62 @@ func testGetBlockBodies(t *testing.T, protocol uint) {
 			GetBlockBodiesRequest: hashes,
 		})
 		if err := p2p.ExpectMsg(peer.app, BlockBodiesMsg, &BlockBodiesPacket{
-			RequestId:           123,
-			BlockBodiesResponse: bodies,
+			RequestId: 123,
+			List:      encodeRL(bodies),
 		}); err != nil {
 			t.Fatalf("test %d: bodies mismatch: %v", i, err)
 		}
+	}
+}
+
+func encodeBody(b *types.Block) BlockBody {
+	body := BlockBody{
+		Transactions: encodeRL([]*types.Transaction(b.Transactions())),
+		Uncles:       encodeRL(b.Uncles()),
+	}
+	if b.Withdrawals() != nil {
+		wd := encodeRL([]*types.Withdrawal(b.Withdrawals()))
+		body.Withdrawals = &wd
+	}
+	return body
+}
+
+func TestHashBody(t *testing.T) {
+	key, _ := crypto.HexToECDSA("8a1f9a8f95be41cd7ccb6168179afb4504aefe388d1e14474d32c45c72ce7b7a")
+	signer := types.NewCancunSigner(big.NewInt(1))
+
+	// create block 1
+	header := &types.Header{Number: big.NewInt(11)}
+	txs := []*types.Transaction{
+		types.MustSignNewTx(key, signer, &types.DynamicFeeTx{
+			ChainID: big.NewInt(1),
+			Nonce:   1,
+			Data:    []byte("testing"),
+		}),
+		types.MustSignNewTx(key, signer, &types.LegacyTx{
+			Nonce: 2,
+			Data:  []byte("testing"),
+		}),
+	}
+	uncles := []*types.Header{{Number: big.NewInt(10)}}
+	block1 := types.NewBlockWithWithdrawals(header, txs, uncles, nil, nil, trie.NewStackTrie(nil))
+
+	// create block 2 (has withdrawals)
+	header2 := &types.Header{Number: big.NewInt(12)}
+	block2 := types.NewBlockWithWithdrawals(header2, nil, nil, nil, []*types.Withdrawal{{Index: 10}, {Index: 11}}, trie.NewStackTrie(nil))
+
+	expectedHashes := BlockBodyHashes{
+		TransactionRoots: []common.Hash{block1.TxHash(), block2.TxHash()},
+		WithdrawalRoots:  []common.Hash{common.Hash{}, *block2.Header().WithdrawalsHash},
+		UncleHashes:      []common.Hash{block1.UncleHash(), block2.UncleHash()},
+	}
+
+	// compute hash like protocol handler does
+	protocolBodies := []BlockBody{encodeBody(block1), encodeBody(block2)}
+	hashes := hashBodyParts(protocolBodies)
+	if !reflect.DeepEqual(hashes, expectedHashes) {
+		t.Errorf("wrong hashes: %s", spew.Sdump(hashes))
+		t.Logf("expected: %s", spew.Sdump(expectedHashes))
 	}
 }
 
@@ -479,13 +564,13 @@ func testGetBlockReceipts(t *testing.T, protocol uint) {
 	// Collect the hashes to request, and the response to expect
 	var (
 		hashes   []common.Hash
-		receipts [][]*types.Receipt
+		receipts rlp.RawList[rlp.RawList[*types.Receipt]]
 	)
 	for i := uint64(0); i <= backend.chain.CurrentBlock().Number.Uint64(); i++ {
 		block := backend.chain.GetBlockByNumber(i)
-
 		hashes = append(hashes, block.Hash())
-		receipts = append(receipts, backend.chain.GetReceiptsByHash(block.Hash()))
+		trs := backend.chain.GetReceiptsByHash(block.Hash())
+		receipts.Append(encodeRL(trs))
 	}
 	// Send the hash request and verify the response
 	p2p.Send(peer.app, GetReceiptsMsg, &GetReceiptsPacket{
@@ -493,9 +578,102 @@ func testGetBlockReceipts(t *testing.T, protocol uint) {
 		GetReceiptsRequest: hashes,
 	})
 	if err := p2p.ExpectMsg(peer.app, ReceiptsMsg, &ReceiptsPacket{
-		RequestId:        123,
-		ReceiptsResponse: receipts,
+		RequestId: 123,
+		List:      receipts,
 	}); err != nil {
 		t.Errorf("receipts mismatch: %v", err)
 	}
+}
+
+// testBlockGasLimit is the default block gas limit (miner gas ceiling, 105M).
+const testBlockGasLimit = 105_000_000
+
+// Tests that a receipts response carrying a block whose receipts reach the
+// maximum size at testBlockGasLimit is accepted instead of dropping the peer.
+func TestLargeReceiptsResponse68(t *testing.T) {
+	// The server keeps adding blocks while below softResponseLimit, so the worst case
+	// is just under softResponseLimit followed by one block of maximum receipts size.
+	blocks := []types.Receipts{
+		{{Status: types.ReceiptStatusSuccessful, Logs: []*types.Log{{Data: make([]byte, softResponseLimit-1024)}}}},
+		{{Status: types.ReceiptStatusSuccessful, Logs: []*types.Log{{Data: make([]byte, testBlockGasLimit/params.LogDataGas)}}}},
+	}
+	testReceiptsResponse(t, ETH68, blocks, nil)
+}
+
+// Tests that a receipts response exceeding maxMessageSize is rejected
+// with errMsgTooLarge and causes the peer to be dropped.
+func TestOverlargeReceiptsResponse68(t *testing.T) {
+	blocks := []types.Receipts{
+		{{Status: types.ReceiptStatusSuccessful, Logs: []*types.Log{{Data: make([]byte, maxMessageSize)}}}},
+	}
+	testReceiptsResponse(t, ETH68, blocks, errMsgTooLarge)
+}
+
+func testReceiptsResponse(t *testing.T, protocol uint, blocks []types.Receipts, expectErr error) {
+	t.Helper()
+	t.Parallel()
+
+	backend := newTestBackend(0)
+	defer backend.close()
+
+	peer, errc := newTestPeer("peer", protocol, backend)
+	defer peer.close()
+
+	var receipts rlp.RawList[rlp.RawList[*types.Receipt]]
+	for _, block := range blocks {
+		receipts.Append(encodeRL(block))
+	}
+	// Serve the request from the remote side; the request send blocks until it is read.
+	go func() {
+		msg, err := peer.app.ReadMsg()
+		if err != nil {
+			return
+		}
+		var query GetReceiptsPacket
+		if err := msg.Decode(&query); err != nil {
+			return
+		}
+		p2p.Send(peer.app, ReceiptsMsg, &ReceiptsPacket{RequestId: query.RequestId, List: receipts})
+	}()
+
+	hashes := make([]common.Hash, len(blocks))
+	for i := range hashes {
+		hashes[i] = common.Hash{byte(i + 1)}
+	}
+
+	sink := make(chan *Response, 1)
+	req, err := peer.RequestReceipts(hashes, sink)
+	if err != nil {
+		t.Fatalf("failed to request receipts: %v", err)
+	}
+	defer req.Close()
+
+	if expectErr == nil {
+		select {
+		case res := <-sink:
+			if got := len(*res.Res.(*ReceiptsResponse)); got != len(blocks) {
+				t.Errorf("receipts count mismatch: have %d, want %d", got, len(blocks))
+			}
+			res.Done <- nil
+		case err := <-errc:
+			t.Fatalf("peer dropped on large receipts response: %v", err)
+		}
+	} else {
+		select {
+		case <-sink:
+			t.Fatal("expected message to be rejected, but response was received")
+		case err := <-errc:
+			if !errors.Is(err, expectErr) {
+				t.Fatalf("unexpected error: have %v, want %v", err, expectErr)
+			}
+		}
+	}
+}
+
+func encodeRL[T any](slice []T) rlp.RawList[T] {
+	rl, err := rlp.EncodeToRawList(slice)
+	if err != nil {
+		panic(err)
+	}
+	return rl
 }

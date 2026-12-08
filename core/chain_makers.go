@@ -19,12 +19,14 @@ package core
 import (
 	"fmt"
 	"math/big"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/misc"
 	"github.com/ethereum/go-ethereum/consensus/misc/eip1559"
 	"github.com/ethereum/go-ethereum/consensus/misc/eip4844"
+	"github.com/ethereum/go-ethereum/consensus/wbft"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -113,7 +115,7 @@ func (b *BlockGen) SetParentBeaconRoot(root common.Hash) {
 // - vmConfig: extends the flexibility for customizing evm rules, e.g. enable extra EIPs
 func (b *BlockGen) addTx(bc *BlockChain, vmConfig vm.Config, tx *types.Transaction) {
 	if b.gasPool == nil {
-		b.SetCoinbase(common.Address{})
+		b.gasPool = new(GasPool).AddGas(b.header.GasLimit)
 	}
 	b.statedb.SetTxContext(tx.Hash(), len(b.txs))
 	receipt, err := ApplyTransaction(b.cm.config, bc, &b.header.Coinbase, b.gasPool, b.statedb, b.header, tx, &b.header.GasUsed, vmConfig)
@@ -312,9 +314,15 @@ func GenerateChain(config *params.ChainConfig, parent *types.Block, engine conse
 	}
 	cm := newChainMaker(parent, config, engine)
 
+	err := engine.CallEngineSpecific("Start", cm, cm.CurrentBlock, rawdb.HasBadBlock, func(waitTime time.Duration, round *big.Int) {})
+	if err != nil {
+		panic("invalid engine specific call")
+	}
+
 	genblock := func(i int, parent *types.Block, triedb *triedb.Database, statedb *state.StateDB) (*types.Block, types.Receipts) {
 		b := &BlockGen{i: i, cm: cm, parent: parent, statedb: statedb, engine: engine}
 		b.header = cm.makeHeader(parent, statedb, b.engine)
+		engine.CallEngineSpecific("NewChainHead")
 
 		// Set the difficulty for clique block. The chain maker doesn't have access
 		// to a chain, so the difficulty will be left unset (nil). Set it here to the
@@ -340,6 +348,7 @@ func GenerateChain(config *params.ChainConfig, parent *types.Block, engine conse
 		if config.DAOForkSupport && config.DAOForkBlock != nil && config.DAOForkBlock.Cmp(b.header.Number) == 0 {
 			misc.ApplyDAOHardFork(statedb)
 		}
+
 		// Execute any user modifications to the block
 		if gen != nil {
 			gen(i, b)
@@ -350,6 +359,9 @@ func GenerateChain(config *params.ChainConfig, parent *types.Block, engine conse
 			panic(err)
 		}
 
+		results := make(chan *types.Block, 1)
+		sealErr := b.engine.Seal(cm, block, results, nil)
+
 		// Write state changes to db
 		root, err := statedb.Commit(b.header.Number.Uint64(), config.IsEIP158(b.header.Number))
 		if err != nil {
@@ -358,6 +370,11 @@ func GenerateChain(config *params.ChainConfig, parent *types.Block, engine conse
 		if err = triedb.Commit(root, false); err != nil {
 			panic(fmt.Sprintf("trie write error: %v", err))
 		}
+
+		if sealErr == nil { // Clique, Ethash engine return error and they don't need to seal
+			block = <-results
+		}
+
 		return block, b.receipts
 	}
 
@@ -409,6 +426,12 @@ func GenerateChainWithGenesis(genesis *Genesis, engine consensus.Engine, n int, 
 	db := rawdb.NewMemoryDatabase()
 	triedb := triedb.NewDatabase(db, triedb.HashDefaults)
 	defer triedb.Close()
+	// before committing genesis, generate contract allocation and extraData for dalgona config
+	if genesis.Config.DalgonaEnabled() && genesis.Config.DalgonaBlock.Sign() == 0 {
+		genesis.ExtraData, _ = wbft.CreateInitialExtraData(genesis.Config.Dalgona)
+
+		_ = InjectContracts(genesis, genesis.Config)
+	}
 	_, err := genesis.Commit(db, triedb)
 	if err != nil {
 		panic(err)
@@ -450,6 +473,24 @@ func (cm *chainMaker) makeHeader(parent *types.Block, state *state.StateDB, engi
 		header.BlobGasUsed = new(uint64)
 		header.ParentBeaconRoot = new(common.Hash)
 	}
+
+	// Only for WBFT: Coinbase is set in engine.Prepare() but makeHeader() does not
+	// call engine.Prepare() so we need to set it before finalizing the block.
+	err := engine.CallEngineSpecific("SetCoinbase", header)
+	if err != nil {
+		panic("invalid call of SetCoinbase")
+	}
+
+	err = engine.CallEngineSpecific("InheritExtra", parent.Header(), header)
+	if err != nil {
+		panic("invalid call of InheritExtra")
+	}
+
+	err = engine.CallEngineSpecific("SetMixDigest", parent.Header(), header)
+	if err != nil {
+		panic("invalid call of SetMixDigest")
+	}
+
 	return header
 }
 
@@ -500,12 +541,16 @@ type chainMaker struct {
 }
 
 func newChainMaker(bottom *types.Block, config *params.ChainConfig, engine consensus.Engine) *chainMaker {
-	return &chainMaker{
+	cm := &chainMaker{
 		bottom:      bottom,
 		config:      config,
 		engine:      engine,
 		chainByHash: make(map[common.Hash]*types.Block),
 	}
+	if bottom != nil {
+		cm.chainByHash[bottom.Hash()] = bottom // add genesis block hash to cache so as engine can get the parent block
+	}
+	return cm
 }
 
 func (cm *chainMaker) add(b *types.Block, r []*types.Receipt) {
@@ -543,6 +588,13 @@ func (cm *chainMaker) CurrentHeader() *types.Header {
 		return cm.bottom.Header()
 	}
 	return cm.chain[len(cm.chain)-1].Header()
+}
+
+func (cm *chainMaker) CurrentBlock() *types.Block {
+	if len(cm.chain) == 0 {
+		return cm.bottom
+	}
+	return cm.chain[len(cm.chain)-1]
 }
 
 func (cm *chainMaker) GetHeaderByNumber(number uint64) *types.Header {

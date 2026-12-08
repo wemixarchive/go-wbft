@@ -1,4 +1,5 @@
 // Copyright 2015 The go-ethereum Authors
+// Copyright 2025 The go-wemix-wbft Authors
 // This file is part of the go-ethereum library.
 //
 // The go-ethereum library is free software: you can redistribute it and/or modify
@@ -59,6 +60,11 @@ var (
 	cancunInstructionSet           = newCancunInstructionSet()
 )
 
+var (
+	croissantInstructionSet = newCroissantInstructionSet()
+	dalgonaInstructionSet   = newDalgonaInstructionSet()
+)
+
 // JumpTable contains the EVM opcodes supported at a given fork.
 type JumpTable [256]*operation
 
@@ -106,6 +112,48 @@ func newMergeInstructionSet() JumpTable {
 		minStack:    minStack(0, 1),
 		maxStack:    maxStack(0, 1),
 	}
+	return validate(instructionSet)
+}
+
+// newCroissantInstructionSet returns the london instructions plus the EVM
+// changes Croissant takes from Ethereum's Shanghai upgrade.
+//
+// It must match go-wemix, which runs Croissant before Dalgona. The Shanghai set
+// above is built on the merge set, but go-wemix never went through the merge:
+// its PoA headers carry difficulty 1 and opcode 0x44 stays DIFFICULTY. So the
+// Croissant set is built on london.
+func newCroissantInstructionSet() JumpTable {
+	instructionSet := newLondonInstructionSet()
+	enable3855(&instructionSet) // EIP-3855: PUSH0 instruction
+	enable3860(&instructionSet) // EIP-3860: limit and meter initcode
+	return validate(instructionSet)
+}
+
+// newDalgonaInstructionSet returns the Croissant instructions plus PREVRANDAO,
+// the cancun instructions Dalgona supports and EIP-7702.
+//
+// It calls newCroissantInstructionSet instead of copying croissantInstructionSet:
+// a JumpTable holds operation pointers, and enable7702 below changes CALL,
+// CALLCODE, STATICCALL and DELEGATECALL in place, so a copy would change the
+// Croissant set as well.
+func newDalgonaInstructionSet() JumpTable {
+	instructionSet := newCroissantInstructionSet()
+	instructionSet[PREVRANDAO] = &operation{
+		execute:     opRandom,
+		constantGas: GasQuickStep,
+		minStack:    minStack(0, 1),
+		maxStack:    maxStack(0, 1),
+	}
+
+	// cancun
+	// Dalgona does not support blob. (EIP-4844, EIP-7516)
+	enable1153(&instructionSet) // EIP-1153 "Transient Storage"
+	enable5656(&instructionSet) // EIP-5656 (MCOPY opcode)
+	enable6780(&instructionSet) // EIP-6780 SELFDESTRUCT only in same transaction
+
+	// prague
+	enable7702(&instructionSet) // EIP-7702 Setcode transaction type
+
 	return validate(instructionSet)
 }
 

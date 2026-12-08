@@ -1,4 +1,5 @@
 // Copyright 2016 The go-ethereum Authors
+// Copyright 2024 The go-wemix-wbft Authors
 // This file is part of the go-ethereum library.
 //
 // The go-ethereum library is free software: you can redistribute it and/or modify
@@ -13,6 +14,7 @@
 //
 // You should have received a copy of the GNU Lesser General Public License
 // along with the go-ethereum library. If not, see <http://www.gnu.org/licenses/>.
+//
 
 package params
 
@@ -21,21 +23,205 @@ import (
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/params/forks"
 )
 
 // Genesis hashes to enforce below configs on.
 var (
-	MainnetGenesisHash = common.HexToHash("0xd4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3")
-	HoleskyGenesisHash = common.HexToHash("0xb5f7f912443c940f21fd611f12828d75b534364ed9e95ca4e307729a4661bde4")
-	SepoliaGenesisHash = common.HexToHash("0x25a5cc106eea7138acab33231d7160d69cb777ee0c2c553fcddf5138993e6dd9")
-	GoerliGenesisHash  = common.HexToHash("0xbf7e331f7f7c1dd2e05159666b3bf8bc7a8a3a9eb1d518969eab529dd9b88c1a")
+	WemixMainnetGenesisHash = common.HexToHash("0xa4e17f33b057aa2f78685aba4d6a60a79fc0a366fe8a521a3af1d6eceb1cf3cd")
+	WemixTestnetGenesisHash = common.HexToHash("0x15f522870e65c4e66230341b71b63ca421a61d4b5432f59d4906f021802435c6")
+	MainnetGenesisHash      = common.HexToHash("0xd4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3")
+	HoleskyGenesisHash      = common.HexToHash("0xb5f7f912443c940f21fd611f12828d75b534364ed9e95ca4e307729a4661bde4")
+	SepoliaGenesisHash      = common.HexToHash("0x25a5cc106eea7138acab33231d7160d69cb777ee0c2c553fcddf5138993e6dd9")
+	GoerliGenesisHash       = common.HexToHash("0xbf7e331f7f7c1dd2e05159666b3bf8bc7a8a3a9eb1d518969eab529dd9b88c1a")
 )
 
 func newUint64(val uint64) *uint64 { return &val }
+func newBool(val bool) *bool       { return &val }
 
 var (
 	MainnetTerminalTotalDifficulty, _ = new(big.Int).SetString("58_750_000_000_000_000_000_000", 0)
+
+	WemixMainnetChainConfig = &ChainConfig{
+		ChainID:             big.NewInt(1111),
+		HomesteadBlock:      big.NewInt(0),
+		DAOForkBlock:        big.NewInt(0), // We shouldn't have applied DAO hard fork because we didn't have to
+		DAOForkSupport:      true,          // Why on earth?
+		EIP150Block:         big.NewInt(0),
+		EIP155Block:         big.NewInt(0),
+		EIP158Block:         big.NewInt(0),
+		ByzantiumBlock:      big.NewInt(0),
+		ConstantinopleBlock: big.NewInt(0),
+		PetersburgBlock:     big.NewInt(0),
+		IstanbulBlock:       big.NewInt(0),
+		MuirGlacierBlock:    big.NewInt(0),
+		BerlinBlock:         big.NewInt(0),
+		LondonBlock:         big.NewInt(0),
+		ArrowGlacierBlock:   big.NewInt(0),
+		GrayGlacierBlock:    big.NewInt(0),
+		MergeNetsplitBlock:  nil,
+		ShanghaiTime:        nil,
+		CancunTime:          nil,
+		PragueTime:          nil,
+		VerkleTime:          nil,
+		PangyoBlock:         big.NewInt(0),
+		ApplepieBlock:       big.NewInt(20_476_911),
+		BriocheBlock:        big.NewInt(53_525_500),    // target date: 24-07-01 00:00:00 (GMT+09)
+		CroissantBlock:      big.NewInt(134_004_000),   // target date: 27-01-18 11:00:42 (GMT+09)
+		DalgonaBlock:        big.NewInt(1_000_000_000), // Dalgona (WBFT switch): activation block not scheduled yet
+		Ethash:              new(EthashConfig),
+		Brioche: &BriocheConfig{
+			BlockReward:       big.NewInt(1e18),
+			FirstHalvingBlock: big.NewInt(53_525_500),
+			HalvingPeriod:     big.NewInt(63_115_200),
+			FinishRewardBlock: big.NewInt(2_467_714_000), // target date: 2101-01-01 00:00:00 (GMT+09)
+			HalvingTimes:      16,
+			HalvingRate:       50,
+		},
+		Dalgona: &DalgonaConfig{
+			WBFT: &WBFTConfig{ // TODO: this is just for test on mainnet
+				EpochLength:              100,
+				BlockPeriodSeconds:       1,
+				RequestTimeoutSeconds:    1000,
+				ProposerPolicy:           newUint64(0),
+				BlockReward:              (*math.HexOrDecimal256)(big.NewInt(1000000000000000000)),
+				MaxRequestTimeoutSeconds: &mrts,
+				BlockRewardBeneficiary: &BeneficiaryInfo{Denominator: 10000, Beneficiaries: []*Beneficiary{{
+					Name:      "Maintenance",
+					Addr:      common.HexToAddress("0x1620cf4bD57087236025516cdd8D70e127da5331"),
+					Numerator: 2500,
+				}, {
+					Name:      "EcoSystem",
+					Addr:      common.HexToAddress("0xC79d535f6EDD3E0Fa648D6169eA5b8e1Aa38921e"),
+					Numerator: 2500,
+				}}},
+				TargetValidators:            newUint64(1), // TODO: define validators
+				StabilizingStakersThreshold: newUint64(1), // TODO: define min stakers
+			},
+			Init: &WbftInit{
+				Validators:    []common.Address{common.HexToAddress("0x5b5682ab6952f96f5e68c7dd34c8018c71748248")}, // TODO: define initial validators
+				BLSPublicKeys: []string{"0x935344a9e431d256fd4fcb819fd5497fb80ce4cd402b4f93ea0cd585dfb4dc433e962a55a153f8c041a773304ef8833d"},
+			},
+			GovContracts: &GovContracts{
+				GovConfig: &GovContract{
+					Address: DefaultGovConfigAddress,
+					Version: DefaultGovVersion,
+					Params: map[string]string{
+						"minimumStaking":           "500000000000000000000000",
+						"maximumStaking":           "1000000000000000000000000000",
+						"unbondingPeriodStaker":    "604800", // 7 days
+						"unbondingPeriodDelegator": "259200", // 3 days
+						"feePrecision":             "10000",  // 0.01%
+						"changeFeeDelay":           "604800", // 7 days
+						"govCouncil":               DefaultGovNCPAddress.String(),
+					},
+				},
+				GovStaking: &GovContract{
+					Address: DefaultGovStakingAddress,
+					Version: DefaultGovVersion,
+				},
+				GovRewardeeImp: &GovContract{
+					Address: DefaultGovRewardeeImpAddress,
+					Version: DefaultGovVersion,
+				},
+				GovNCP: &GovContract{
+					Address: DefaultGovNCPAddress,
+					Version: DefaultGovVersion,
+					Params: map[string]string{
+						"ncps": "0xaA5FAA65e9cC0F74a85b6fDfb5f6991f5C094697", // comma separated; TODO: define NCPs
+					},
+				},
+			},
+		},
+	}
+
+	// WemixTestnetChainConfig contains the chain parameters to run a node on the Wemix test network.
+	WemixTestnetChainConfig = &ChainConfig{
+		ChainID:             big.NewInt(1112),
+		HomesteadBlock:      big.NewInt(0),
+		DAOForkBlock:        big.NewInt(0),
+		DAOForkSupport:      true,
+		EIP150Block:         big.NewInt(0),
+		EIP155Block:         big.NewInt(0),
+		EIP158Block:         big.NewInt(0),
+		ByzantiumBlock:      big.NewInt(0),
+		ConstantinopleBlock: big.NewInt(0),
+		PetersburgBlock:     big.NewInt(0),
+		IstanbulBlock:       big.NewInt(0),
+		MuirGlacierBlock:    big.NewInt(0),
+		BerlinBlock:         big.NewInt(0),
+		LondonBlock:         big.NewInt(0),
+		PangyoBlock:         big.NewInt(10_000_000),
+		ApplepieBlock:       big.NewInt(26_240_268),
+		BriocheBlock:        big.NewInt(59_414_700),    // target date: 24-06-04 11:00:41 (GMT+09)
+		CroissantBlock:      big.NewInt(138_903_600),   // target date: 26-12-11 11:00:13 (GMT+09)
+		DalgonaBlock:        big.NewInt(1_000_000_000), // Dalgona (WBFT switch): activation block not scheduled yet
+		Ethash:              new(EthashConfig),
+		Brioche: &BriocheConfig{
+			BlockReward:       big.NewInt(1e18),
+			FirstHalvingBlock: big.NewInt(59_414_700),
+			HalvingPeriod:     big.NewInt(63_115_200),
+			FinishRewardBlock: big.NewInt(2_473_258_000), // target date: 2100-12-01 11:02:21 (GMT+09)
+			HalvingTimes:      16,
+			HalvingRate:       50,
+		},
+		Dalgona: &DalgonaConfig{
+			WBFT: &WBFTConfig{ // TODO: this is just for test on mainnet
+				EpochLength:              100,
+				BlockPeriodSeconds:       1,
+				RequestTimeoutSeconds:    1000,
+				ProposerPolicy:           newUint64(0),
+				BlockReward:              (*math.HexOrDecimal256)(big.NewInt(1000000000000000000)),
+				MaxRequestTimeoutSeconds: &mrts,
+				BlockRewardBeneficiary: &BeneficiaryInfo{Denominator: 10000, Beneficiaries: []*Beneficiary{{
+					Name:      "Maintenance",
+					Addr:      common.HexToAddress("0x1620cf4bD57087236025516cdd8D70e127da5331"),
+					Numerator: 2500,
+				}, {
+					Name:      "EcoSystem",
+					Addr:      common.HexToAddress("0xC79d535f6EDD3E0Fa648D6169eA5b8e1Aa38921e"),
+					Numerator: 2500,
+				}}},
+				TargetValidators:            newUint64(1), // TODO: define validators
+				StabilizingStakersThreshold: newUint64(1),
+			},
+			Init: &WbftInit{
+				Validators:    []common.Address{common.HexToAddress("0x5b5682ab6952f96f5e68c7dd34c8018c71748248")}, // TODO: define initial validators
+				BLSPublicKeys: []string{"0x935344a9e431d256fd4fcb819fd5497fb80ce4cd402b4f93ea0cd585dfb4dc433e962a55a153f8c041a773304ef8833d"},
+			},
+			GovContracts: &GovContracts{
+				GovConfig: &GovContract{
+					Address: DefaultGovConfigAddress,
+					Version: DefaultGovVersion,
+					Params: map[string]string{
+						"minimumStaking":           "500000000000000000000000",
+						"maximumStaking":           "1000000000000000000000000000",
+						"unbondingPeriodStaker":    "604800", // 7 days
+						"unbondingPeriodDelegator": "259200", // 3 days
+						"feePrecision":             "10000",  // 0.01%
+						"changeFeeDelay":           "604800", // 7 days
+						"govCouncil":               DefaultGovNCPAddress.String(),
+					},
+				},
+				GovStaking: &GovContract{
+					Address: DefaultGovStakingAddress,
+					Version: DefaultGovVersion,
+				},
+				GovRewardeeImp: &GovContract{
+					Address: DefaultGovRewardeeImpAddress,
+					Version: DefaultGovVersion,
+				},
+				GovNCP: &GovContract{
+					Address: DefaultGovNCPAddress,
+					Version: DefaultGovVersion,
+					Params: map[string]string{
+						"ncps": "0xaA5FAA65e9cC0F74a85b6fDfb5f6991f5C094697", // comma separated
+					},
+				},
+			},
+		},
+	}
 
 	// MainnetChainConfig is the chain parameters to run a node on the main network.
 	MainnetChainConfig = &ChainConfig{
@@ -167,7 +353,81 @@ var (
 		Clique:                        nil,
 	}
 
+	mrts = uint64(4)
+
+	// customized for WEMIX chain
 	AllDevChainProtocolChanges = &ChainConfig{
+		ChainID:             big.NewInt(1337),
+		HomesteadBlock:      big.NewInt(0),
+		EIP150Block:         big.NewInt(0),
+		EIP155Block:         big.NewInt(0),
+		EIP158Block:         big.NewInt(0),
+		ByzantiumBlock:      big.NewInt(0),
+		ConstantinopleBlock: big.NewInt(0),
+		PetersburgBlock:     big.NewInt(0),
+		IstanbulBlock:       big.NewInt(0),
+		MuirGlacierBlock:    big.NewInt(0),
+		BerlinBlock:         big.NewInt(0),
+		LondonBlock:         big.NewInt(0),
+		ArrowGlacierBlock:   big.NewInt(0),
+		GrayGlacierBlock:    big.NewInt(0),
+		BriocheBlock:        big.NewInt(0),
+		CroissantBlock:      big.NewInt(0),
+		DalgonaBlock:        big.NewInt(0),
+		Brioche: &BriocheConfig{
+			BlockReward:       big.NewInt(1e18),
+			FirstHalvingBlock: big.NewInt(50),
+			HalvingPeriod:     big.NewInt(50),
+			FinishRewardBlock: big.NewInt(450),
+			HalvingTimes:      8,
+			HalvingRate:       50,
+		},
+		Dalgona: &DalgonaConfig{
+			WBFT: &WBFTConfig{
+				EpochLength:              100,
+				BlockPeriodSeconds:       1,
+				RequestTimeoutSeconds:    1000,
+				ProposerPolicy:           newUint64(0),
+				BlockReward:              (*math.HexOrDecimal256)(big.NewInt(1000000000000000000)),
+				MaxRequestTimeoutSeconds: &mrts,
+				BlockRewardBeneficiary: &BeneficiaryInfo{Denominator: 10000, Beneficiaries: []*Beneficiary{{
+					Name:      "Wemix Foundation",
+					Addr:      common.HexToAddress("0x7014F43c5BC7f7F3b4FBdf1599E5e1394548607a"),
+					Numerator: 5000,
+				}}},
+				TargetValidators:            newUint64(1),
+				StabilizingStakersThreshold: newUint64(1),
+			},
+			Init: &WbftInit{
+				Validators:    []common.Address{common.HexToAddress("0x7014F43c5BC7f7F3b4FBdf1599E5e1394548607a")},
+				BLSPublicKeys: []string{"0xb1ae18fdcbcc6a80d7a0c4cfec1a04bc1bee78e519eaadd689108077d946e0849a2c30ac96462be32023f34ca67ebcf6"},
+			},
+			GovContracts: &GovContracts{
+				GovConfig: &GovContract{
+					Address: DefaultGovConfigAddress,
+					Version: DefaultGovVersion,
+					Params:  DefaultGovConfigParams,
+				},
+				GovStaking: &GovContract{
+					Address: DefaultGovStakingAddress,
+					Version: DefaultGovVersion,
+				},
+				GovRewardeeImp: &GovContract{
+					Address: DefaultGovRewardeeImpAddress,
+					Version: DefaultGovVersion,
+				},
+				GovNCP: &GovContract{
+					Address: DefaultGovNCPAddress,
+					Version: DefaultGovVersion,
+					Params: map[string]string{
+						"ncps": "0xaA5FAA65e9cC0F74a85b6fDfb5f6991f5C094697", // comma separated
+					},
+				},
+			},
+		},
+	}
+
+	EthashChainProtocolChanges = &ChainConfig{
 		ChainID:                       big.NewInt(1337),
 		HomesteadBlock:                big.NewInt(0),
 		EIP150Block:                   big.NewInt(0),
@@ -182,8 +442,24 @@ var (
 		LondonBlock:                   big.NewInt(0),
 		ArrowGlacierBlock:             big.NewInt(0),
 		GrayGlacierBlock:              big.NewInt(0),
-		ShanghaiTime:                  newUint64(0),
-		TerminalTotalDifficulty:       big.NewInt(0),
+		TerminalTotalDifficultyPassed: false,
+	}
+
+	BeaconEthashChainProtocolChanges = &ChainConfig{
+		ChainID:                       big.NewInt(1337),
+		HomesteadBlock:                big.NewInt(0),
+		EIP150Block:                   big.NewInt(0),
+		EIP155Block:                   big.NewInt(0),
+		EIP158Block:                   big.NewInt(0),
+		ByzantiumBlock:                big.NewInt(0),
+		ConstantinopleBlock:           big.NewInt(0),
+		PetersburgBlock:               big.NewInt(0),
+		IstanbulBlock:                 big.NewInt(0),
+		MuirGlacierBlock:              big.NewInt(0),
+		BerlinBlock:                   big.NewInt(0),
+		LondonBlock:                   big.NewInt(0),
+		ArrowGlacierBlock:             big.NewInt(0),
+		GrayGlacierBlock:              big.NewInt(0),
 		TerminalTotalDifficultyPassed: true,
 	}
 
@@ -220,7 +496,7 @@ var (
 	// TestChainConfig contains every protocol change (EIPs) introduced
 	// and accepted by the Ethereum core developers for testing purposes.
 	TestChainConfig = &ChainConfig{
-		ChainID:                       big.NewInt(1),
+		ChainID:                       big.NewInt(1111),
 		HomesteadBlock:                big.NewInt(0),
 		DAOForkBlock:                  nil,
 		DAOForkSupport:                false,
@@ -237,6 +513,7 @@ var (
 		ArrowGlacierBlock:             big.NewInt(0),
 		GrayGlacierBlock:              big.NewInt(0),
 		MergeNetsplitBlock:            nil,
+		BriocheBlock:                  big.NewInt(0),
 		ShanghaiTime:                  nil,
 		CancunTime:                    nil,
 		PragueTime:                    nil,
@@ -245,6 +522,93 @@ var (
 		TerminalTotalDifficultyPassed: false,
 		Ethash:                        new(EthashConfig),
 		Clique:                        nil,
+		Brioche: &BriocheConfig{
+			BlockReward:       big.NewInt(1e18),
+			FirstHalvingBlock: big.NewInt(50),
+			HalvingPeriod:     big.NewInt(50),
+			FinishRewardBlock: big.NewInt(450),
+			HalvingTimes:      8,
+			HalvingRate:       50,
+		},
+	}
+
+	// TestWBFTChainConfig contains every protocol change (EIPs) introduced
+	// and accepted by the Ethereum core developers for testing purposes
+	// and used for WBFT engine tests.
+	TestWBFTChainConfig = &ChainConfig{
+		ChainID:                       big.NewInt(1111),
+		HomesteadBlock:                big.NewInt(0),
+		DAOForkBlock:                  nil,
+		DAOForkSupport:                false,
+		EIP150Block:                   big.NewInt(0),
+		EIP155Block:                   big.NewInt(0),
+		EIP158Block:                   big.NewInt(0),
+		ByzantiumBlock:                big.NewInt(0),
+		ConstantinopleBlock:           big.NewInt(0),
+		PetersburgBlock:               big.NewInt(0),
+		IstanbulBlock:                 big.NewInt(0),
+		MuirGlacierBlock:              big.NewInt(0),
+		BerlinBlock:                   big.NewInt(0),
+		LondonBlock:                   big.NewInt(0),
+		ArrowGlacierBlock:             big.NewInt(0),
+		GrayGlacierBlock:              big.NewInt(0),
+		MergeNetsplitBlock:            nil,
+		BriocheBlock:                  big.NewInt(0),
+		CroissantBlock:                big.NewInt(0),
+		DalgonaBlock:                  big.NewInt(0),
+		ShanghaiTime:                  nil,
+		CancunTime:                    nil,
+		PragueTime:                    nil,
+		VerkleTime:                    nil,
+		TerminalTotalDifficulty:       nil,
+		TerminalTotalDifficultyPassed: false,
+		Ethash:                        new(EthashConfig),
+		Clique:                        nil,
+		Brioche: &BriocheConfig{
+			BlockReward:       big.NewInt(1e18),
+			FirstHalvingBlock: big.NewInt(50),
+			HalvingPeriod:     big.NewInt(50),
+			FinishRewardBlock: big.NewInt(450),
+			HalvingTimes:      8,
+			HalvingRate:       50,
+		},
+		Dalgona: &DalgonaConfig{
+			WBFT: &WBFTConfig{
+				EpochLength:              100,
+				BlockPeriodSeconds:       1,
+				RequestTimeoutSeconds:    1000,
+				ProposerPolicy:           newUint64(0),
+				BlockReward:              (*math.HexOrDecimal256)(big.NewInt(1000000000000000000)),
+				MaxRequestTimeoutSeconds: &mrts,
+				BlockRewardBeneficiary: &BeneficiaryInfo{Denominator: 10000, Beneficiaries: []*Beneficiary{{
+					Name:      "Wemix Foundation",
+					Addr:      common.HexToAddress("0x7014F43c5BC7f7F3b4FBdf1599E5e1394548607a"),
+					Numerator: 5000,
+				}}},
+				TargetValidators:            newUint64(1),
+				StabilizingStakersThreshold: newUint64(1),
+				UseNCP:                      newBool(false),
+			},
+			Init: &WbftInit{
+				Validators:    []common.Address{common.HexToAddress("0x7014F43c5BC7f7F3b4FBdf1599E5e1394548607a")},
+				BLSPublicKeys: []string{"0xb1ae18fdcbcc6a80d7a0c4cfec1a04bc1bee78e519eaadd689108077d946e0849a2c30ac96462be32023f34ca67ebcf6"},
+			},
+			GovContracts: &GovContracts{
+				GovConfig: &GovContract{
+					Address: DefaultGovConfigAddress,
+					Version: DefaultGovVersion,
+					Params:  DefaultGovConfigParams,
+				},
+				GovStaking: &GovContract{
+					Address: DefaultGovStakingAddress,
+					Version: DefaultGovVersion,
+				},
+				GovRewardeeImp: &GovContract{
+					Address: DefaultGovRewardeeImpAddress,
+					Version: DefaultGovVersion,
+				},
+			},
+		},
 	}
 
 	// MergedTestChainConfig contains every protocol change (EIPs) introduced
@@ -306,15 +670,16 @@ var (
 		Ethash:                        new(EthashConfig),
 		Clique:                        nil,
 	}
-	TestRules = TestChainConfig.Rules(new(big.Int), false, 0)
 )
 
 // NetworkNames are user friendly names to use in the chain spec banner.
 var NetworkNames = map[string]string{
-	MainnetChainConfig.ChainID.String(): "mainnet",
-	GoerliChainConfig.ChainID.String():  "goerli",
-	SepoliaChainConfig.ChainID.String(): "sepolia",
-	HoleskyChainConfig.ChainID.String(): "holesky",
+	WemixMainnetChainConfig.ChainID.String(): "mainnet",
+	WemixTestnetChainConfig.ChainID.String(): "testnet",
+	GoerliChainConfig.ChainID.String():       "goerli",
+	SepoliaChainConfig.ChainID.String():      "sepolia",
+	HoleskyChainConfig.ChainID.String():      "holesky",
+	MainnetChainConfig.ChainID.String():      "ethmainnet",
 }
 
 // ChainConfig is the core config which determines the blockchain settings.
@@ -345,6 +710,11 @@ type ChainConfig struct {
 	ArrowGlacierBlock   *big.Int `json:"arrowGlacierBlock,omitempty"`   // Eip-4345 (bomb delay) switch block (nil = no fork, 0 = already activated)
 	GrayGlacierBlock    *big.Int `json:"grayGlacierBlock,omitempty"`    // Eip-5133 (bomb delay) switch block (nil = no fork, 0 = already activated)
 	MergeNetsplitBlock  *big.Int `json:"mergeNetsplitBlock,omitempty"`  // Virtual fork after The Merge to use as a network splitter
+	PangyoBlock         *big.Int `json:"pangyoBlock,omitempty"`         // Pangyo switch block (nil = no fork, 0 = already on Pangyo)
+	ApplepieBlock       *big.Int `json:"applepieBlock,omitempty"`       // Applepie switch block (nil = no fork, 0 = already on Applepie)
+	BriocheBlock        *big.Int `json:"briocheBlock,omitempty"`        // Brioche switch block (nil = no fork, 0 = already on Brioche)
+	CroissantBlock      *big.Int `json:"croissantBlock,omitempty"`      // Croissant switch block: EIP-3651, EIP-3855, EIP-3860 (nil = no fork, 0 = already on Croissant)
+	DalgonaBlock        *big.Int `json:"dalgonaBlock,omitempty"`        // Dalgona switch block (nil = no fork, 0 = already on Dalgona)
 
 	// Fork scheduling was switched from blocks to timestamps here
 
@@ -363,8 +733,66 @@ type ChainConfig struct {
 	TerminalTotalDifficultyPassed bool `json:"terminalTotalDifficultyPassed,omitempty"`
 
 	// Various consensus engines
-	Ethash *EthashConfig `json:"ethash,omitempty"`
-	Clique *CliqueConfig `json:"clique,omitempty"`
+	Ethash  *EthashConfig  `json:"ethash,omitempty"`
+	Clique  *CliqueConfig  `json:"clique,omitempty"`
+	Brioche *BriocheConfig `json:"brioche,omitempty"` // if this config is nil, brioche halving is not applied
+
+	Dalgona     *DalgonaConfig `json:"dalgona,omitempty"`
+	Transitions []Transition   `json:"transitions,omitempty"`
+}
+
+// Brioche halving configuration
+type BriocheConfig struct {
+	// if the chain is on brioche hard fork, `RewardAmount` of gov contract is not used rather this BlockReward is used
+	BlockReward       *big.Int `json:"blockReward,omitempty"`       // nil - use default block reward(1e18)
+	FirstHalvingBlock *big.Int `json:"firstHalvingBlock,omitempty"` // nil - halving is not work. including this block
+	HalvingPeriod     *big.Int `json:"halvingPeriod,omitempty"`     // nil - halving is not work
+	FinishRewardBlock *big.Int `json:"finishRewardBlock,omitempty"` // nil - block reward goes on endlessly
+	HalvingTimes      uint64   `json:"halvingTimes,omitempty"`      // 0 - no halving
+	HalvingRate       uint32   `json:"halvingRate,omitempty"`       // 0 - no reward on halving; 100 - no halving; >100 - increasing reward
+}
+
+func (bc *BriocheConfig) GetBriocheBlockReward(defaultReward *big.Int, num *big.Int) *big.Int {
+	blockReward := new(big.Int).Set(defaultReward) // default brioche block reward
+	if bc != nil {
+		if bc.BlockReward != nil {
+			blockReward = new(big.Int).Set(bc.BlockReward)
+		}
+		if bc.FinishRewardBlock != nil &&
+			bc.FinishRewardBlock.Cmp(num) <= 0 {
+			blockReward = big.NewInt(0)
+		} else if bc.FirstHalvingBlock != nil &&
+			bc.HalvingPeriod != nil &&
+			bc.HalvingTimes > 0 &&
+			num.Cmp(bc.FirstHalvingBlock) >= 0 {
+			blockReward = bc.calcHalvedReward(blockReward, num)
+		}
+	}
+	return blockReward
+}
+
+func (bc *BriocheConfig) calcHalvedReward(baseReward *big.Int, num *big.Int) *big.Int {
+	elapsed := new(big.Int).Sub(num, bc.FirstHalvingBlock)
+	times := new(big.Int).Add(common.Big1, new(big.Int).Div(elapsed, bc.HalvingPeriod))
+	if times.Uint64() > bc.HalvingTimes {
+		times = big.NewInt(int64(bc.HalvingTimes))
+	}
+
+	reward := new(big.Int).Set(baseReward)
+	numerator := new(big.Int).Exp(big.NewInt(int64(bc.HalvingRate)), times, nil)
+	denominator := new(big.Int).Exp(big.NewInt(100), times, nil)
+	return reward.Div(reward.Mul(reward, numerator), denominator)
+}
+
+func (bc *BriocheConfig) String() string {
+	return fmt.Sprintf("{BlockReward: %v FirstHalvingBlock: %v HalvingPeriod: %v FinishRewardBlock: %v HalvingTimes: %v HalvingRate: %v}",
+		bc.BlockReward,
+		bc.FirstHalvingBlock,
+		bc.HalvingPeriod,
+		bc.FinishRewardBlock,
+		bc.HalvingTimes,
+		bc.HalvingRate,
+	)
 }
 
 // EthashConfig is the consensus engine configs for proof-of-work based sealing.
@@ -413,8 +841,10 @@ func (c *ChainConfig) Description() string {
 		} else {
 			banner += "Consensus: Beacon (proof-of-stake), merged from Clique (proof-of-authority)\n"
 		}
+	case c.DalgonaEnabled():
+		banner += "Consensus: WBFT (wemix-byzantine-fault-tolerance)\n"
 	default:
-		banner += "Consensus: unknown\n"
+		banner += "Consensus: WEMIX PoA\n"
 	}
 	banner += "\n"
 
@@ -444,19 +874,57 @@ func (c *ChainConfig) Description() string {
 	if c.GrayGlacierBlock != nil {
 		banner += fmt.Sprintf(" - Gray Glacier:                #%-8v (https://github.com/ethereum/execution-specs/blob/master/network-upgrades/mainnet-upgrades/gray-glacier.md)\n", c.GrayGlacierBlock)
 	}
-	banner += "\n"
-
-	// Add a special section for the merge as it's non-obvious
-	if c.TerminalTotalDifficulty == nil {
-		banner += "The Merge is not yet available for this network!\n"
-		banner += " - Hard-fork specification: https://github.com/ethereum/execution-specs/blob/master/network-upgrades/mainnet-upgrades/paris.md\n"
-	} else {
-		banner += "Merge configured:\n"
-		banner += " - Hard-fork specification:    https://github.com/ethereum/execution-specs/blob/master/network-upgrades/mainnet-upgrades/paris.md\n"
-		banner += fmt.Sprintf(" - Network known to be merged: %v\n", c.TerminalTotalDifficultyPassed)
-		banner += fmt.Sprintf(" - Total terminal difficulty:  %v\n", c.TerminalTotalDifficulty)
-		if c.MergeNetsplitBlock != nil {
-			banner += fmt.Sprintf(" - Merge netsplit block:       #%-8v\n", c.MergeNetsplitBlock)
+	banner += fmt.Sprintf(" - Pangyo:                      #%-8v\n", c.PangyoBlock)
+	banner += fmt.Sprintf(" - Applepie:                    #%-8v\n", c.ApplepieBlock)
+	banner += fmt.Sprintf(" - Brioche:                     #%-8v\n", c.BriocheBlock)
+	if c.Brioche != nil {
+		banner += fmt.Sprintf("   - FirstHalvingBlock:         #%-8v\n", c.Brioche.FirstHalvingBlock)
+		banner += fmt.Sprintf("   - HalvingPeriod:             %-8v\n", c.Brioche.HalvingPeriod)
+		banner += fmt.Sprintf("   - FinishRewardBlock:         #%-8v\n", c.Brioche.FinishRewardBlock)
+		banner += fmt.Sprintf("   - HalvingTimes:              %-8v\n", c.Brioche.HalvingTimes)
+		banner += fmt.Sprintf("   - HalvingRate:               %-8v\n", c.Brioche.HalvingRate)
+	}
+	banner += fmt.Sprintf(" - Croissant:                   #%-8v\n", c.CroissantBlock)
+	banner += fmt.Sprintf(" - Dalgona:                     #%-8v\n", c.DalgonaBlock)
+	if c.Dalgona != nil {
+		if c.Dalgona.WBFT != nil {
+			banner += "   - WBFT\n"
+			banner += fmt.Sprintf("     - EpochLength:               %-8v\n", c.Dalgona.WBFT.EpochLength)
+			banner += fmt.Sprintf("     - BlockPeriodSeconds:        %-8v\n", c.Dalgona.WBFT.BlockPeriodSeconds)
+			banner += fmt.Sprintf("     - RequestTimeoutSeconds:     %-8v\n", c.Dalgona.WBFT.RequestTimeoutSeconds)
+			banner += fmt.Sprintf("     - ProposerPolicy:            %-8v\n", c.Dalgona.WBFT.ProposerPolicy)
+			if c.Dalgona.WBFT.BlockReward == nil {
+				banner += fmt.Sprintf("     - BlockReward:               %-8v\n", 0)
+			} else {
+				banner += fmt.Sprintf("     - BlockReward:               %-8v\n", ((*big.Int)(c.Dalgona.WBFT.BlockReward)).Int64())
+			}
+			if c.Dalgona.WBFT.BlockRewardBeneficiary == nil {
+				banner += fmt.Sprintf("     - BlockRewardBeneficiary:    %v\n", nil)
+			} else {
+				banner += fmt.Sprintf("     - BlockRewardBeneficiary.Denominator: %v\n", c.Dalgona.WBFT.BlockRewardBeneficiary.Denominator)
+				for i, b := range c.Dalgona.WBFT.BlockRewardBeneficiary.Beneficiaries {
+					banner += fmt.Sprintf("     - BlockRewardBeneficiary[%v]: %v\n", i, b)
+				}
+			}
+			if c.Dalgona.WBFT.MaxRequestTimeoutSeconds == nil {
+				banner += fmt.Sprintf("     - MaxRequestTimeoutSeconds:  %-8v\n", 0)
+			} else {
+				banner += fmt.Sprintf("     - MaxRequestTimeoutSeconds:  %-8v\n", *c.Dalgona.WBFT.MaxRequestTimeoutSeconds)
+			}
+		}
+		if c.Dalgona.Init != nil {
+			if c.Dalgona.Init != nil {
+				banner += "   - Init\n"
+				banner += fmt.Sprintf("     - Validators:         %-8v\n", c.Dalgona.Init.Validators)
+				banner += fmt.Sprintf("     - BLSPublicKeys:      %-8v\n", c.Dalgona.Init.BLSPublicKeys)
+			}
+		}
+		if c.Dalgona.GovContracts != nil {
+			banner += "   - GovContracts:\n"
+			banner += fmt.Sprintf("     - GovConfig:        %-8v\n", c.Dalgona.GovContracts.GovConfig)
+			banner += fmt.Sprintf("     - GovStaking:       %-8v\n", c.Dalgona.GovContracts.GovStaking)
+			banner += fmt.Sprintf("     - GovRewardeeImp:   %-8v\n", c.Dalgona.GovContracts.GovRewardeeImp)
+			banner += fmt.Sprintf("     - GovNCP:           %-8v\n", c.Dalgona.GovContracts.GovNCP)
 		}
 	}
 	banner += "\n"
@@ -540,6 +1008,21 @@ func (c *ChainConfig) IsLondon(num *big.Int) bool {
 	return isBlockForked(c.LondonBlock, num)
 }
 
+// IsPangyo returns whether num is either equal to the Pangyo fork block or greater.
+func (c *ChainConfig) IsPangyo(num *big.Int) bool {
+	return isBlockForked(c.PangyoBlock, num)
+}
+
+// fee delegation
+// IsApplepie returns whether num is either equal to the Applepie fork block or greater.
+func (c *ChainConfig) IsApplepie(num *big.Int) bool {
+	return isBlockForked(c.ApplepieBlock, num)
+}
+
+func (c *ChainConfig) IsBrioche(num *big.Int) bool {
+	return isBlockForked(c.BriocheBlock, num)
+}
+
 // IsArrowGlacier returns whether num is either equal to the Arrow Glacier (EIP-4345) fork block or greater.
 func (c *ChainConfig) IsArrowGlacier(num *big.Int) bool {
 	return isBlockForked(c.ArrowGlacierBlock, num)
@@ -578,6 +1061,25 @@ func (c *ChainConfig) IsVerkle(num *big.Int, time uint64) bool {
 	return c.IsLondon(num) && isTimestampForked(c.VerkleTime, time)
 }
 
+// IsCroissant returns whether num is either equal to the Croissant fork block or
+// greater. Croissant brings three EIPs from Ethereum's Shanghai upgrade:
+// EIP-3651 (warm coinbase), EIP-3855 (PUSH0) and EIP-3860 (initcode limit and
+// metering). It is gated by block number like the other WEMIX forks, because
+// go-wemix runs it before the chain switches to WBFT at Dalgona.
+// CheckConfigForkOrder requires Croissant at or before Dalgona, so in any config
+// that passes it Croissant is active from the Dalgona block on.
+func (c *ChainConfig) IsCroissant(num *big.Int) bool {
+	return isBlockForked(c.CroissantBlock, num)
+}
+
+func (c *ChainConfig) IsDalgona(num *big.Int) bool {
+	return isBlockForked(c.DalgonaBlock, num)
+}
+
+func (c *ChainConfig) DalgonaEnabled() bool {
+	return c.DalgonaBlock != nil && c.Dalgona != nil
+}
+
 // CheckCompatible checks whether scheduled fork transitions have been imported
 // with a mismatching chain configuration.
 func (c *ChainConfig) CheckCompatible(newcfg *ChainConfig, height uint64, time uint64) *ConfigCompatError {
@@ -603,7 +1105,7 @@ func (c *ChainConfig) CheckCompatible(newcfg *ChainConfig, height uint64, time u
 	return lasterr
 }
 
-// CheckConfigForkOrder checks that we don't "skip" any forks, geth isn't pluggable enough
+// CheckConfigForkOrder checks that we don't "skip" any forks, gwemix isn't pluggable enough
 // to guarantee that forks can be implemented in a different order than on official networks
 func (c *ChainConfig) CheckConfigForkOrder() error {
 	type fork struct {
@@ -628,8 +1130,16 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 		{name: "londonBlock", block: c.LondonBlock},
 		{name: "arrowGlacierBlock", block: c.ArrowGlacierBlock, optional: true},
 		{name: "grayGlacierBlock", block: c.GrayGlacierBlock, optional: true},
+		{name: "pangyoBlock", block: c.PangyoBlock, optional: true},
+		{name: "applepieBlock", block: c.ApplepieBlock, optional: true},
+		{name: "briocheBlock", block: c.BriocheBlock, optional: true},
+		// croissantBlock and dalgonaBlock cannot be skipped in go-wbft: Dalgona
+		// requires Croissant at or before it, and no later fork may be enabled
+		// while either is unset.
+		{name: "croissantBlock", block: c.CroissantBlock},
+		{name: "dalgonaBlock", block: c.DalgonaBlock},
 		{name: "mergeNetsplitBlock", block: c.MergeNetsplitBlock, optional: true},
-		{name: "shanghaiTime", timestamp: c.ShanghaiTime},
+		{name: "shanghaiTime", timestamp: c.ShanghaiTime, optional: true},
 		{name: "cancunTime", timestamp: c.CancunTime, optional: true},
 		{name: "pragueTime", timestamp: c.PragueTime, optional: true},
 		{name: "verkleTime", timestamp: c.VerkleTime, optional: true},
@@ -723,6 +1233,21 @@ func (c *ChainConfig) checkCompatible(newcfg *ChainConfig, headNumber *big.Int, 
 	}
 	if isForkBlockIncompatible(c.GrayGlacierBlock, newcfg.GrayGlacierBlock, headNumber) {
 		return newBlockCompatError("Gray Glacier fork block", c.GrayGlacierBlock, newcfg.GrayGlacierBlock)
+	}
+	if isForkBlockIncompatible(c.PangyoBlock, newcfg.PangyoBlock, headNumber) {
+		return newBlockCompatError("Pangyo fork block", c.PangyoBlock, newcfg.PangyoBlock)
+	}
+	if isForkBlockIncompatible(c.ApplepieBlock, newcfg.ApplepieBlock, headNumber) {
+		return newBlockCompatError("Applepie fork block", c.ApplepieBlock, newcfg.ApplepieBlock)
+	}
+	if isForkBlockIncompatible(c.BriocheBlock, newcfg.BriocheBlock, headNumber) {
+		return newBlockCompatError("Brioche fork block", c.BriocheBlock, newcfg.BriocheBlock)
+	}
+	if isForkBlockIncompatible(c.CroissantBlock, newcfg.CroissantBlock, headNumber) {
+		return newBlockCompatError("Croissant fork block", c.CroissantBlock, newcfg.CroissantBlock)
+	}
+	if isForkBlockIncompatible(c.DalgonaBlock, newcfg.DalgonaBlock, headNumber) {
+		return newBlockCompatError("Dalgona fork block", c.DalgonaBlock, newcfg.DalgonaBlock)
 	}
 	if isForkBlockIncompatible(c.MergeNetsplitBlock, newcfg.MergeNetsplitBlock, headNumber) {
 		return newBlockCompatError("Merge netsplit fork block", c.MergeNetsplitBlock, newcfg.MergeNetsplitBlock)
@@ -900,6 +1425,7 @@ type Rules struct {
 	IsHomestead, IsEIP150, IsEIP155, IsEIP158               bool
 	IsByzantium, IsConstantinople, IsPetersburg, IsIstanbul bool
 	IsBerlin, IsLondon                                      bool
+	IsPangyo, IsApplepie, IsBrioche, IsCroissant, IsDalgona bool
 	IsMerge, IsShanghai, IsCancun, IsPrague                 bool
 	IsVerkle                                                bool
 }
@@ -924,6 +1450,11 @@ func (c *ChainConfig) Rules(num *big.Int, isMerge bool, timestamp uint64) Rules 
 		IsIstanbul:       c.IsIstanbul(num),
 		IsBerlin:         c.IsBerlin(num),
 		IsLondon:         c.IsLondon(num),
+		IsPangyo:         c.IsPangyo(num),
+		IsApplepie:       c.IsApplepie(num),
+		IsBrioche:        c.IsBrioche(num),
+		IsCroissant:      c.IsCroissant(num),
+		IsDalgona:        c.IsDalgona(num),
 		IsMerge:          isMerge,
 		IsShanghai:       isMerge && c.IsShanghai(num, timestamp),
 		IsCancun:         isMerge && c.IsCancun(num, timestamp),

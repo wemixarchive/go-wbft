@@ -1,4 +1,5 @@
 // Copyright 2017 The go-ethereum Authors
+// Copyright 2025 The go-wemix-wbft Authors
 // This file is part of the go-ethereum library.
 //
 // The go-ethereum library is free software: you can redistribute it and/or modify
@@ -25,6 +26,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/params"
 )
 
 // precompiledTest defines the input/output pairs for precompiled contract tests.
@@ -67,6 +69,10 @@ var allPrecompiles = map[common.Address]PrecompiledContract{
 	common.BytesToAddress([]byte{0x0f, 0x10}): &bls12381Pairing{},
 	common.BytesToAddress([]byte{0x0f, 0x11}): &bls12381MapG1{},
 	common.BytesToAddress([]byte{0x0f, 0x12}): &bls12381MapG2{},
+
+	params.BLSPoPPrecompileAddress: &blsPoP{},
+
+	common.BytesToAddress([]byte{0x0b}): &p256Verify{},
 }
 
 // EIP-152 test vectors
@@ -153,6 +159,7 @@ func benchmarkPrecompiled(addr string, test precompiledTest, bench *testing.B) {
 	if test.NoBenchmark {
 		return
 	}
+	fmt.Println(common.HexToAddress(addr))
 	p := allPrecompiles[common.HexToAddress(addr)]
 	in := common.Hex2Bytes(test.Input)
 	reqGas := p.RequiredGas(in)
@@ -395,3 +402,28 @@ func BenchmarkPrecompiledBLS12381G2MultiExpWorstCase(b *testing.B) {
 	}
 	benchmarkPrecompiled("0f", testcase, b)
 }
+
+// Benchmarks the sample inputs from the BLS PoP precompile.
+func BenchmarkPrecompiledBLSPoP(bench *testing.B) { //719853
+	t := precompiledTest{
+		Input:    "8e37465cac2b317dda8e3e39a6143e8ff69cfb0e19fc3e1d1e99bb85f270f7ab5c805a7696e8a42592b1e1854be99465a89e281a646a472f8196cbba8cddfaf8da3ea6eabdbcb71cfac5083e3b3d07ccd8ce30465e60af86285f2a8c41d19f3f01f5f1dd1f2ff36128e9a3599a9cb0f2c3b976673f8a86441bb4a95e52c6101eeb82a803b3b251555c429664004be419",
+		Expected: "0000000000000000000000000000000000000000000000000000000000000001",
+		Name:     "",
+	}
+	benchmarkPrecompiled("b00001", t, bench)
+}
+
+func TestPrecompiledBLSPoP(t *testing.T)     { testJson("blsPoP", "b00001", t) }
+func TestPrecompiledBLSPoPFail(t *testing.T) { testJsonFail("blsPoP", "b00001", t) }
+
+// Benchmarks the sample inputs from the P256VERIFY precompile.
+func BenchmarkPrecompiledP256Verify(bench *testing.B) {
+	t := precompiledTest{
+		Input:    "4cee90eb86eaa050036147a12d49004b6b9c72bd725d39d4785011fe190f0b4da73bd4903f0ce3b639bbbf6e8e80d16931ff4bcf5993d58468e8fb19086e8cac36dbcd03009df8c59286b162af3bd7fcc0450c9aa81be5d10d312af6c66b1d604aebd3099c618202fcfe16ae7770b0c49ab5eadf74b754204a3bb6060e44eff37618b065f9832de4ca6ca971a7a1adc826d0f7c00181a5fb2ddf79ae00b4e10e",
+		Expected: "0000000000000000000000000000000000000000000000000000000000000001",
+		Name:     "p256Verify",
+	}
+	benchmarkPrecompiled("0b", t, bench)
+}
+
+func TestPrecompiledP256Verify(t *testing.T) { testJson("p256Verify", "0b", t) }

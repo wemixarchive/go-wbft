@@ -24,9 +24,13 @@ import (
 
 	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/clique"
 	"github.com/ethereum/go-ethereum/consensus/ethash"
+	"github.com/ethereum/go-ethereum/consensus/wbft"
+	wbftBackend "github.com/ethereum/go-ethereum/consensus/wbft/backend"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/txpool"
@@ -34,9 +38,11 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/crypto/bls"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/holiman/uint256"
 )
 
@@ -54,10 +60,13 @@ var (
 	testTxPoolConfig  legacypool.Config
 	ethashChainConfig *params.ChainConfig
 	cliqueChainConfig *params.ChainConfig
+	wbftChainConfig   *params.ChainConfig
+	wbftConfig        *wbft.Config
 
 	// Test accounts
 	testBankKey, _  = crypto.GenerateKey()
 	testBankAddress = crypto.PubkeyToAddress(testBankKey.PublicKey)
+	testBlsKey, _   = bls.DeriveFromECDSA(testBankKey)
 	testBankFunds   = big.NewInt(1000000000000000000)
 
 	testUserKey, _  = crypto.GenerateKey()
@@ -68,7 +77,7 @@ var (
 	newTxs     []*types.Transaction
 
 	testConfig = &Config{
-		Recommit: time.Second,
+		Recommit: common.Duration(time.Second),
 		GasCeil:  params.GenesisGasLimit,
 	}
 )
@@ -78,12 +87,37 @@ func init() {
 	testTxPoolConfig.Journal = ""
 	ethashChainConfig = new(params.ChainConfig)
 	*ethashChainConfig = *params.TestChainConfig
+	ethashChainConfig.BriocheBlock = nil
+	ethashChainConfig.CroissantBlock = nil
+	ethashChainConfig.DalgonaBlock = nil
+	ethashChainConfig.Brioche = nil
+	ethashChainConfig.Dalgona = nil
 	cliqueChainConfig = new(params.ChainConfig)
 	*cliqueChainConfig = *params.TestChainConfig
+	cliqueChainConfig.BriocheBlock = nil
+	cliqueChainConfig.CroissantBlock = nil
+	cliqueChainConfig.DalgonaBlock = nil
+	cliqueChainConfig.Brioche = nil
+	cliqueChainConfig.Dalgona = nil
 	cliqueChainConfig.Clique = &params.CliqueConfig{
 		Period: 10,
 		Epoch:  30000,
 	}
+	wbftChainConfig = new(params.ChainConfig)
+	*wbftChainConfig = *params.TestWBFTChainConfig
+	wbftChainConfig.Dalgona.Init.Validators = []common.Address{testBankAddress}
+	wbftChainConfig.Dalgona.Init.BLSPublicKeys = []string{hexutil.Encode(testBlsKey.PublicKey().Marshal())}
+	wbftChainConfig.Ethash = nil
+
+	wbftConfig = new(wbft.Config)
+	wbftConfig.BlockPeriod = wbftChainConfig.Dalgona.WBFT.BlockPeriodSeconds
+	wbftConfig.RequestTimeout = wbftChainConfig.Dalgona.WBFT.RequestTimeoutSeconds * 1000
+	wbftConfig.Epoch = wbftChainConfig.Dalgona.WBFT.EpochLength
+	wbftConfig.ProposerPolicy = wbft.NewProposerPolicy(wbft.ProposerPolicyId(*wbftChainConfig.Dalgona.WBFT.ProposerPolicy))
+	wbftConfig.BlockReward = wbftChainConfig.Dalgona.WBFT.BlockReward
+	wbftConfig.BlockRewardBeneficiary = wbftChainConfig.Dalgona.WBFT.BlockRewardBeneficiary
+	wbftConfig.TargetValidators = *wbftChainConfig.Dalgona.WBFT.TargetValidators
+	wbftConfig.MaxRequestTimeoutSeconds = *wbftChainConfig.Dalgona.WBFT.MaxRequestTimeoutSeconds
 
 	signer := types.LatestSigner(params.TestChainConfig)
 	tx1 := types.MustSignNewTx(testBankKey, signer, &types.AccessListTx{
@@ -106,7 +140,7 @@ func init() {
 	newTxs = append(newTxs, tx2)
 }
 
-// testWorkerBackend implements worker.Backend interfaces and wraps all information needed during the testing.
+// testWorkerBackend implements worker.backend interfaces and wraps all information needed during the testing.
 type testWorkerBackend struct {
 	db      ethdb.Database
 	txPool  *txpool.TxPool
@@ -127,6 +161,23 @@ func newTestWorkerBackend(t *testing.T, chainConfig *params.ChainConfig, engine 
 			return crypto.Sign(crypto.Keccak256(data), testBankKey)
 		})
 	case *ethash.Ethash:
+	case *wbftBackend.Backend:
+		gspec.Difficulty = new(big.Int).SetUint64(1)
+		testBankBlsKey, _ := bls.DeriveFromECDSA(testBankKey)
+		testBankBlsPubKey := testBankBlsKey.PublicKey()
+		sampleExtra := &types.WBFTExtra{
+			VanityData: []byte("WEMIX Dalgona chain block"),
+			Round:      0,
+			EpochInfo: &types.EpochInfo{
+				Stakers: []*types.Staker{
+					{Addr: testBankAddress, Diligence: types.DefaultDiligence},
+				},
+				Stabilizing:   true,
+				Validators:    []uint32{0},
+				BLSPublicKeys: [][]byte{testBankBlsPubKey.Marshal()},
+			},
+		}
+		gspec.ExtraData, _ = rlp.EncodeToBytes(sampleExtra)
 	default:
 		t.Fatalf("unexpected consensus engine type: %T", engine)
 	}
@@ -162,7 +213,7 @@ func (b *testWorkerBackend) newRandomTx(creation bool) *types.Transaction {
 func newTestWorker(t *testing.T, chainConfig *params.ChainConfig, engine consensus.Engine, db ethdb.Database, blocks int) (*worker, *testWorkerBackend) {
 	backend := newTestWorkerBackend(t, chainConfig, engine, db, blocks)
 	backend.txPool.Add(pendingTxs, true, false)
-	w := newWorker(testConfig, chainConfig, engine, backend, new(event.TypeMux), nil, false)
+	w := newWorker(testConfig, chainConfig, engine, backend, new(event.TypeMux), nil)
 	w.setEtherbase(testBankAddress)
 	return w, backend
 }
@@ -215,9 +266,17 @@ func TestEmptyWorkEthash(t *testing.T) {
 	t.Parallel()
 	testEmptyWork(t, ethashChainConfig, ethash.NewFaker())
 }
+
 func TestEmptyWorkClique(t *testing.T) {
 	t.Parallel()
 	testEmptyWork(t, cliqueChainConfig, clique.New(cliqueChainConfig.Clique, rawdb.NewMemoryDatabase()))
+}
+
+func TestEmptyWorkWBFT(t *testing.T) {
+	t.Parallel()
+	config := wbft.DefaultConfig
+	config.BlockPeriod = 1
+	testEmptyWork(t, wbftChainConfig, wbftBackend.New(config, testBankKey, rawdb.NewMemoryDatabase()))
 }
 
 func testEmptyWork(t *testing.T, chainConfig *params.ChainConfig, engine consensus.Engine) {
@@ -369,6 +428,11 @@ func TestGetSealingWorkPostMerge(t *testing.T) {
 	testGetSealingWork(t, local, ethash.NewFaker())
 }
 
+func TestGetSealingWorkWBFT(t *testing.T) {
+	t.Parallel()
+	testGetSealingWork(t, wbftChainConfig, wbftBackend.New(wbftConfig, testBankKey, rawdb.NewMemoryDatabase()))
+}
+
 func testGetSealingWork(t *testing.T, chainConfig *params.ChainConfig, engine consensus.Engine) {
 	defer engine.Close()
 
@@ -391,21 +455,24 @@ func testGetSealingWork(t *testing.T, chainConfig *params.ChainConfig, engine co
 			t.Logf("Invalid timestamp, want %d, get %d", timestamp, block.Time())
 		}
 		_, isClique := engine.(*clique.Clique)
-		if !isClique {
+		_, isWbft := engine.(*wbftBackend.Backend)
+		if !isClique && !isWbft {
 			if len(block.Extra()) != 2 {
 				t.Error("Unexpected extra field")
 			}
 			if block.Coinbase() != coinbase {
 				t.Errorf("Unexpected coinbase got %x want %x", block.Coinbase(), coinbase)
 			}
-		} else {
+			if block.MixDigest() != random {
+				t.Error("Unexpected mix digest")
+			}
+		} else if isClique {
 			if block.Coinbase() != (common.Address{}) {
 				t.Error("Unexpected coinbase")
 			}
-		}
-		if !isClique {
-			if block.MixDigest() != random {
-				t.Error("Unexpected mix digest")
+		} else {
+			if block.Coinbase() != testBankAddress {
+				t.Error("Unexpected coinbase")
 			}
 		}
 		if block.Nonce() != 0 {
@@ -506,5 +573,74 @@ func testGetSealingWork(t *testing.T, chainConfig *params.ChainConfig, engine co
 			}
 			assertBlock(r.block, c.expectNumber, c.coinbase, c.random)
 		}
+	}
+}
+
+// TestCommitTransactionsBlockSizeLimit feeds an oversized set of pending
+// transactions into the commit loop and asserts packing stops before the block
+// exceeds the size limit (EIP-7934).
+func TestCommitTransactionsBlockSizeLimit(t *testing.T) {
+	w, b := newTestWorker(t, ethashChainConfig, ethash.NewFaker(), rawdb.NewMemoryDatabase(), 0)
+	defer w.close()
+
+	var (
+		limit  = uint64(params.MaxBlockSize - maxBlockSizeBufferZone)
+		key, _ = crypto.GenerateKey()
+		addr   = crypto.PubkeyToAddress(key.PublicKey)
+	)
+
+	// Gas limit set high enough that packing stops on block size, not gas.
+	header := &types.Header{
+		Number:     big.NewInt(1),
+		Difficulty: big.NewInt(1),
+		GasLimit:   105_000_000,
+		BaseFee:    big.NewInt(params.InitialBaseFee),
+		Time:       1000,
+	}
+	env, err := w.makeEnv(b.chain.CurrentBlock(), header, testBankAddress)
+	if err != nil {
+		t.Fatalf("failed to make env: %v", err)
+	}
+	env.state.SetBalance(addr, uint256.MustFromBig(math.MaxBig256))
+
+	// Emit txs until their total exceeds the limit so packing stops on size, not
+	// tx count; identical payloads keep every tx's RLP size the same.
+	payload200KB := make([]byte, 200*1024)
+	groups := make(map[common.Address][]*txpool.LazyTransaction)
+	for size := uint64(header.Size()); size <= limit; {
+		tx := types.MustSignNewTx(key, env.signer, &types.LegacyTx{
+			Nonce:    uint64(len(groups[addr])),
+			To:       &testUserAddress,
+			Value:    big.NewInt(1),
+			Gas:      5_000_000,
+			GasPrice: big.NewInt(10 * params.InitialBaseFee),
+			Data:     payload200KB,
+		})
+		groups[addr] = append(groups[addr], &txpool.LazyTransaction{
+			Hash:      tx.Hash(),
+			Tx:        tx,
+			Time:      tx.Time(),
+			GasFeeCap: uint256.MustFromBig(tx.GasFeeCap()),
+			GasTipCap: uint256.MustFromBig(tx.GasTipCap()),
+			Gas:       tx.Gas(),
+			BlobGas:   tx.BlobGas(),
+		})
+		size += tx.Size()
+	}
+	txSize := groups[addr][0].Tx.Size()
+
+	plainTxs := newTransactionsByPriceAndNonce(env.signer, groups, env.header.BaseFee)
+	blobTxs := newTransactionsByPriceAndNonce(env.signer, nil, env.header.BaseFee)
+	if err := w.commitTransactions(env, plainTxs, blobTxs, nil); err != nil {
+		t.Fatalf("commitTransactions failed: %v", err)
+	}
+
+	// The block stays under the limit, and one more tx would exceed it: size (not
+	// gas or tx exhaustion) stopped packing.
+	if env.size >= limit {
+		t.Fatalf("packed block size (%d) reached or exceeded the limit (%d)", env.size, limit)
+	}
+	if env.size+txSize < limit {
+		t.Fatalf("packing stopped early, another tx would still fit (size=%d, txSize=%d, limit=%d)", env.size, txSize, limit)
 	}
 }

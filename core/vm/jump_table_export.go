@@ -1,4 +1,5 @@
 // Copyright 2023 The go-ethereum Authors
+// Copyright 2025 The go-wemix-wbft Authors
 // This file is part of the go-ethereum library.
 //
 // The go-ethereum library is free software: you can redistribute it and/or modify
@@ -36,6 +37,10 @@ func LookupInstructionSet(rules params.Rules) (JumpTable, error) {
 		return newShanghaiInstructionSet(), nil
 	case rules.IsMerge:
 		return newMergeInstructionSet(), nil
+	case rules.IsDalgona:
+		return newDalgonaInstructionSet(), nil
+	case rules.IsCroissant:
+		return newCroissantInstructionSet(), nil
 	case rules.IsLondon:
 		return newLondonInstructionSet(), nil
 	case rules.IsBerlin:

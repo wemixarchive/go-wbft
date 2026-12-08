@@ -185,7 +185,7 @@ func makeSealer(genesis *core.Genesis) (*node.Node, *eth.Ethereum, error) {
 	datadir, _ := os.MkdirTemp("", "")
 
 	config := &node.Config{
-		Name:    "geth",
+		Name:    "gwemix",
 		Version: params.Version,
 		DataDir: datadir,
 		P2P: p2p.Config{
@@ -211,7 +211,7 @@ func makeSealer(genesis *core.Genesis) (*node.Node, *eth.Ethereum, error) {
 		Miner: miner.Config{
 			GasCeil:  genesis.GasLimit * 11 / 10,
 			GasPrice: big.NewInt(1),
-			Recommit: time.Second,
+			Recommit: common.Duration(time.Second),
 		},
 	})
 	if err != nil {

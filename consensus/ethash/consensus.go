@@ -250,7 +250,7 @@ func (ethash *Ethash) verifyHeader(chain consensus.ChainHeaderReader, header, pa
 	// Verify the block's gas usage and (if applicable) verify the base fee.
 	if !chain.Config().IsLondon(header.Number) {
 		// Verify BaseFee not present before EIP-1559 fork.
-		if header.BaseFee != nil {
+		if header.BaseFee != nil && header.BaseFee.Sign() > 0 {
 			return fmt.Errorf("invalid baseFee before fork: have %d, expected 'nil'", header.BaseFee)
 		}
 		if err := misc.VerifyGaslimit(parent.GasLimit, header.GasLimit); err != nil {
@@ -501,9 +501,11 @@ func (ethash *Ethash) Prepare(chain consensus.ChainHeaderReader, header *types.H
 }
 
 // Finalize implements consensus.Engine, accumulating the block and uncle rewards.
-func (ethash *Ethash) Finalize(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB, txs []*types.Transaction, uncles []*types.Header, withdrawals []*types.Withdrawal) {
+func (ethash *Ethash) Finalize(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB, txs []*types.Transaction, uncles []*types.Header, withdrawals []*types.Withdrawal) error {
 	// Accumulate any block and uncle rewards
 	accumulateRewards(chain.Config(), state, header, uncles)
+
+	return nil
 }
 
 // FinalizeAndAssemble implements consensus.Engine, accumulating the block and
@@ -559,6 +561,11 @@ func (ethash *Ethash) SealHash(header *types.Header) (hash common.Hash) {
 	rlp.Encode(hasher, enc)
 	hasher.Sum(hash[:0])
 	return hash
+}
+
+// CallEngineSpecific implements consensus.Engine
+func (ethash *Ethash) CallEngineSpecific(method string, args ...interface{}) interface{} {
+	return nil
 }
 
 // Some weird constants to avoid constant memory allocs for them.

@@ -348,10 +348,10 @@ func (beacon *Beacon) Prepare(chain consensus.ChainHeaderReader, header *types.H
 }
 
 // Finalize implements consensus.Engine and processes withdrawals on top.
-func (beacon *Beacon) Finalize(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB, txs []*types.Transaction, uncles []*types.Header, withdrawals []*types.Withdrawal) {
+func (beacon *Beacon) Finalize(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB, txs []*types.Transaction, uncles []*types.Header, withdrawals []*types.Withdrawal) error {
 	if !beacon.IsPoSHeader(header) {
 		beacon.ethone.Finalize(chain, header, state, txs, uncles, nil)
-		return
+		return nil
 	}
 	// Withdrawals processing.
 	for _, w := range withdrawals {
@@ -361,6 +361,8 @@ func (beacon *Beacon) Finalize(chain consensus.ChainHeaderReader, header *types.
 		state.AddBalance(w.Address, amount)
 	}
 	// No block reward which is issued by consensus layer instead.
+
+	return nil
 }
 
 // FinalizeAndAssemble implements consensus.Engine, setting the final state and
@@ -403,7 +405,10 @@ func (beacon *Beacon) Seal(chain consensus.ChainHeaderReader, block *types.Block
 	// return directly without pushing any block back. In another word
 	// beacon won't return any result by `results` channel which may
 	// blocks the receiver logic forever.
-	return nil
+	// return nil
+
+	// `Beacon.Seal` must return error for PoS block so the caller will not be blocked by `results` channel
+	return errors.New("PoS block doesn't need to be sealed by beacon engine")
 }
 
 // SealHash returns the hash of a block prior to it being sealed.
@@ -430,6 +435,11 @@ func (beacon *Beacon) APIs(chain consensus.ChainHeaderReader) []rpc.API {
 // Close shutdowns the consensus engine
 func (beacon *Beacon) Close() error {
 	return beacon.ethone.Close()
+}
+
+// CallEngineSpecific implements consensus.Engine
+func (beacon *Beacon) CallEngineSpecific(method string, args ...interface{}) interface{} {
+	return nil
 }
 
 // IsPoSHeader reports the header belongs to the PoS-stage with some special fields.

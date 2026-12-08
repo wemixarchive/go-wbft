@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"math/big"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/davecgh/go-spew/spew"
@@ -36,17 +37,190 @@ import (
 )
 
 func TestInvalidCliqueConfig(t *testing.T) {
-	block := DefaultGoerliGenesisBlock()
-	block.ExtraData = []byte{}
+	// The Goerli genesis fails CheckConfigForkOrder in go-wbft before the
+	// clique check runs, so use a clique config without post-Dalgona forks.
+	block := &Genesis{Config: params.AllCliqueProtocolChanges, ExtraData: []byte{}}
 	db := rawdb.NewMemoryDatabase()
-	if _, err := block.Commit(db, triedb.NewDatabase(db, nil)); err == nil {
-		t.Fatal("Expected error on invalid clique config")
+	_, err := block.Commit(db, triedb.NewDatabase(db, nil))
+	if err == nil || !strings.Contains(err.Error(), "clique") {
+		t.Fatalf("Commit error = %v, want the clique signer error", err)
 	}
 }
 
 func TestSetupGenesis(t *testing.T) {
 	testSetupGenesis(t, rawdb.HashScheme)
 	testSetupGenesis(t, rawdb.PathScheme)
+}
+
+// TestPrivateNetworkOverrideForkOrder checks that a node restarted without a
+// genesis on a private network checks the fork order of the stored config with
+// the overrides applied, not of the default config for an unknown genesis
+// hash. The default (AllEthashProtocolChanges) has no Croissant and Dalgona, so
+// checking it would reject every override on a private network, and applying
+// the overrides to it would change the shared default.
+func TestPrivateNetworkOverrideForkOrder(t *testing.T) {
+	verkleTime := uint64(5678)
+	override := &ChainOverrides{OverrideVerkle: &verkleTime}
+
+	for _, tt := range []struct {
+		name      string
+		croissant *big.Int
+		dalgona   *big.Int
+		overrides *ChainOverrides
+		wantErr   bool
+	}{
+		{"croissant and dalgona, override", big.NewInt(0), big.NewInt(0), override, false},
+		{"croissant and dalgona, no override", big.NewInt(0), big.NewInt(0), nil, false},
+		{"neither, override", nil, nil, override, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config := *params.TestChainConfig
+			config.ChainID = big.NewInt(4242)
+			config.CroissantBlock = tt.croissant
+			config.DalgonaBlock = tt.dalgona
+			genesis := &Genesis{
+				Config:     &config,
+				GasLimit:   4712388,
+				Difficulty: big.NewInt(1),
+				Alloc:      types.GenesisAlloc{{1}: {Balance: big.NewInt(1)}},
+			}
+			db := rawdb.NewMemoryDatabase()
+			tdb := triedb.NewDatabase(db, triedb.HashDefaults)
+			genesis.MustCommit(db, tdb)
+			defaultVerkle := params.AllEthashProtocolChanges.VerkleTime
+
+			_, loadErr := LoadChainConfigWithOverride(db, nil, tt.overrides)
+			_, _, setupErr := SetupGenesisBlockWithOverride(db, tdb, nil, tt.overrides)
+			for name, err := range map[string]error{"LoadChainConfigWithOverride": loadErr, "SetupGenesisBlockWithOverride": setupErr} {
+				if tt.wantErr && err == nil {
+					t.Errorf("%s: err = nil, want a fork ordering error", name)
+				}
+				if !tt.wantErr && err != nil {
+					t.Errorf("%s: err = %v, want nil", name, err)
+				}
+			}
+			if params.AllEthashProtocolChanges.VerkleTime != defaultVerkle {
+				t.Error("the overrides changed params.AllEthashProtocolChanges")
+			}
+		})
+	}
+}
+
+func TestLoadChainConfigWithOverride(t *testing.T) {
+	t.Run("no block in DB, genesis with overrides", func(t *testing.T) {
+		db := rawdb.NewMemoryDatabase()
+		cancunTime := uint64(1234)
+
+		config := *params.TestChainConfig
+		// go-wbft requires Croissant and Dalgona before the overridden fork.
+		config.CroissantBlock = big.NewInt(0)
+		config.DalgonaBlock = big.NewInt(0)
+		genesis := &Genesis{
+			Config:     &config,
+			GasLimit:   4712388,
+			Difficulty: big.NewInt(1),
+			Alloc: types.GenesisAlloc{
+				{1}: {Balance: big.NewInt(1)},
+			},
+		}
+		got, err := LoadChainConfigWithOverride(db, genesis, &ChainOverrides{OverrideCancun: &cancunTime})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.CancunTime == nil || *got.CancunTime != cancunTime {
+			t.Fatalf("override not applied, got=%v want=%d", got.CancunTime, cancunTime)
+		}
+	})
+
+	t.Run("private network in DB, genesis nil uses stored config with overrides", func(t *testing.T) {
+		db := rawdb.NewMemoryDatabase()
+		verkleTime := uint64(5678)
+
+		config := *params.TestChainConfig
+		config.ChainID = big.NewInt(1337)
+		// go-wbft requires Croissant and Dalgona before the overridden fork.
+		config.CroissantBlock = big.NewInt(0)
+		config.DalgonaBlock = big.NewInt(0)
+		genesis := &Genesis{
+			Config:     &config,
+			GasLimit:   4712388,
+			Difficulty: big.NewInt(1),
+			Alloc: types.GenesisAlloc{
+				{1}: {Balance: big.NewInt(1)},
+			},
+		}
+		block := genesis.MustCommit(db, triedb.NewDatabase(db, triedb.HashDefaults))
+
+		got, err := LoadChainConfigWithOverride(db, nil, &ChainOverrides{OverrideVerkle: &verkleTime})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.ChainID.Cmp(config.ChainID) != 0 {
+			t.Fatalf("unexpected chain id, got=%v want=%v", got.ChainID, config.ChainID)
+		}
+		if got.VerkleTime == nil || *got.VerkleTime != verkleTime {
+			t.Fatalf("override not applied, got=%v want=%d", got.VerkleTime, verkleTime)
+		}
+		storedcfg := rawdb.ReadChainConfig(db, block.Hash())
+		if storedcfg == nil {
+			t.Fatalf("stored chain config missing")
+		}
+		if storedcfg.ChainID.Cmp(got.ChainID) != 0 {
+			t.Fatalf("unexpected stored chain id, got=%v want=%v", storedcfg.ChainID, got.ChainID)
+		}
+	})
+
+	t.Run("stored genesis with mismatching provided genesis returns mismatch error", func(t *testing.T) {
+		db := rawdb.NewMemoryDatabase()
+
+		config := *params.TestChainConfig
+		config.ChainID = big.NewInt(9999)
+		storedGenesis := &Genesis{
+			Config:     &config,
+			GasLimit:   4712388,
+			Difficulty: big.NewInt(1),
+			Alloc: types.GenesisAlloc{
+				{1}: {Balance: big.NewInt(1)},
+			},
+		}
+		block := storedGenesis.MustCommit(db, triedb.NewDatabase(db, triedb.HashDefaults))
+
+		mismatchGenesis := &Genesis{
+			Config:     &config,
+			GasLimit:   4712388,
+			Difficulty: big.NewInt(1),
+			Nonce:      1, // force different genesis hash
+			Alloc: types.GenesisAlloc{
+				{1}: {Balance: big.NewInt(1)},
+			},
+		}
+
+		_, err := LoadChainConfigWithOverride(db, mismatchGenesis, nil)
+		if err == nil {
+			t.Fatalf("expected mismatch error")
+		}
+		mismatchErr, ok := err.(*GenesisMismatchError)
+		if !ok {
+			t.Fatalf("unexpected error type: %T", err)
+		}
+		if mismatchErr.Stored != block.Hash() {
+			t.Fatalf("unexpected stored hash, got=%s want=%s", mismatchErr.Stored, block.Hash())
+		}
+		if mismatchErr.New != mismatchGenesis.ToBlock().Hash() {
+			t.Fatalf("unexpected new hash, got=%s want=%s", mismatchErr.New, mismatchGenesis.ToBlock().Hash())
+		}
+	})
+
+	t.Run("genesis without config returns errGenesisNoConfig", func(t *testing.T) {
+		db := rawdb.NewMemoryDatabase()
+		got, err := LoadChainConfigWithOverride(db, new(Genesis), nil)
+		if err != errGenesisNoConfig {
+			t.Fatalf("unexpected error, got=%v want=%v", err, errGenesisNoConfig)
+		}
+		if got != params.AllEthashProtocolChanges {
+			t.Fatalf("unexpected config return for error path")
+		}
+	})
 }
 
 func testSetupGenesis(t *testing.T, scheme string) {
@@ -82,17 +256,17 @@ func testSetupGenesis(t *testing.T, scheme string) {
 			fn: func(db ethdb.Database) (*params.ChainConfig, common.Hash, error) {
 				return SetupGenesisBlock(db, triedb.NewDatabase(db, newDbConfig(scheme)), nil)
 			},
-			wantHash:   params.MainnetGenesisHash,
-			wantConfig: params.MainnetChainConfig,
+			wantHash:   params.WemixMainnetGenesisHash,
+			wantConfig: params.WemixMainnetChainConfig,
 		},
 		{
 			name: "mainnet block in DB, genesis == nil",
 			fn: func(db ethdb.Database) (*params.ChainConfig, common.Hash, error) {
-				DefaultGenesisBlock().MustCommit(db, triedb.NewDatabase(db, newDbConfig(scheme)))
+				DefaultWemixMainnetGenesisBlock().MustCommit(db, triedb.NewDatabase(db, newDbConfig(scheme)))
 				return SetupGenesisBlock(db, triedb.NewDatabase(db, newDbConfig(scheme)), nil)
 			},
-			wantHash:   params.MainnetGenesisHash,
-			wantConfig: params.MainnetChainConfig,
+			wantHash:   params.WemixMainnetGenesisHash,
+			wantConfig: params.WemixMainnetChainConfig,
 		},
 		{
 			name: "custom block in DB, genesis == nil",
@@ -177,15 +351,16 @@ func testSetupGenesis(t *testing.T, scheme string) {
 }
 
 // TestGenesisHashes checks the congruity of default genesis data to
-// corresponding hardcoded genesis hash values.
+// corresponding hardcoded genesis hash values. It covers the WEMIX networks:
+// the Ethereum genesis configs set Shanghai without Croissant and Dalgona and
+// are rejected by CheckConfigForkOrder in go-wbft.
 func TestGenesisHashes(t *testing.T) {
 	for i, c := range []struct {
 		genesis *Genesis
 		want    common.Hash
 	}{
-		{DefaultGenesisBlock(), params.MainnetGenesisHash},
-		{DefaultGoerliGenesisBlock(), params.GoerliGenesisHash},
-		{DefaultSepoliaGenesisBlock(), params.SepoliaGenesisHash},
+		{DefaultWemixMainnetGenesisBlock(), params.WemixMainnetGenesisHash},
+		{DefaultWemixTestnetGenesisBlock(), params.WemixTestnetGenesisHash},
 	} {
 		// Test via MustCommit
 		db := rawdb.NewMemoryDatabase()
@@ -283,6 +458,8 @@ func TestVerkleGenesisCommit(t *testing.T) {
 		LondonBlock:                   big.NewInt(0),
 		ArrowGlacierBlock:             big.NewInt(0),
 		GrayGlacierBlock:              big.NewInt(0),
+		CroissantBlock:                big.NewInt(0), // go-wbft requires Croissant and Dalgona
+		DalgonaBlock:                  big.NewInt(0), // before any later fork
 		MergeNetsplitBlock:            nil,
 		ShanghaiTime:                  &verkleTime,
 		CancunTime:                    &verkleTime,

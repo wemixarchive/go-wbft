@@ -1,4 +1,5 @@
 // Copyright 2014 The go-ethereum Authors
+// Copyright 2024 The go-wemix-wbft Authors
 // This file is part of the go-ethereum library.
 //
 // The go-ethereum library is free software: you can redistribute it and/or modify
@@ -13,6 +14,7 @@
 //
 // You should have received a copy of the GNU Lesser General Public License
 // along with the go-ethereum library. If not, see <http://www.gnu.org/licenses/>.
+//
 
 package p2p
 
@@ -102,6 +104,12 @@ func Send(w MsgWriter, msgcode uint64, data interface{}) error {
 		return err
 	}
 	return w.WriteMsg(Msg{Code: msgcode, Size: uint32(size), Payload: r})
+}
+
+// SendWithNoEncoding writes an RLP-encoded message with the given code.
+// It does not re-encode the message
+func SendWithNoEncoding(w MsgWriter, msgcode uint64, payload []byte) error {
+	return w.WriteMsg(Msg{Code: msgcode, Size: uint32(len(payload)), Payload: bytes.NewReader(payload)})
 }
 
 // SendItems writes an RLP with the given code and data elements.

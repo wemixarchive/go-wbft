@@ -28,6 +28,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,6 +41,8 @@ import (
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/beacon"
 	"github.com/ethereum/go-ethereum/consensus/ethash"
+	"github.com/ethereum/go-ethereum/consensus/wbft"
+	wbftBackend "github.com/ethereum/go-ethereum/consensus/wbft/backend"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/bloombits"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -46,15 +50,16 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/crypto/bls"
 	"github.com/ethereum/go-ethereum/crypto/kzg4844"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/internal/blocktest"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/exp/slices"
 )
 
 func testTransactionMarshal(t *testing.T, tests []txData, config *params.ChainConfig) {
@@ -96,13 +101,14 @@ func testTransactionMarshal(t *testing.T, tests []txData, config *params.ChainCo
 
 func TestTransaction_RoundTripRpcJSON(t *testing.T) {
 	var (
-		config = params.AllEthashProtocolChanges
+		config = params.AllDevChainProtocolChanges
 		tests  = allTransactionTypes(common.Address{0xde, 0xad}, config)
 	)
 	testTransactionMarshal(t, tests, config)
 }
 
 func TestTransactionBlobTx(t *testing.T) {
+	t.Skip("Skipping cancun fork")
 	config := *params.TestChainConfig
 	config.ShanghaiTime = new(uint64)
 	config.CancunTime = new(uint64)
@@ -407,19 +413,41 @@ func allBlobTxs(addr common.Address, config *params.ChainConfig) []txData {
 	}
 }
 
-func newTestAccountManager(t *testing.T) (*accounts.Manager, accounts.Account) {
+type testAccount struct {
+	key    *ecdsa.PrivateKey
+	unlock bool
+}
+
+// defaultSenderKey is the key of the default sender account provisioned by
+// newTestAccountManager.
+var defaultSenderKey, _ = crypto.HexToECDSA("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291")
+
+func newTestAccountManager(t *testing.T, extraAccs []testAccount) (*accounts.Manager, accounts.Account) {
 	var (
-		dir        = t.TempDir()
-		am         = accounts.NewManager(&accounts.Config{InsecureUnlockAllowed: true})
-		b          = keystore.NewKeyStore(dir, 2, 1)
-		testKey, _ = crypto.HexToECDSA("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291")
+		dir = t.TempDir()
+		am  = accounts.NewManager(&accounts.Config{InsecureUnlockAllowed: true})
+		b   = keystore.NewKeyStore(dir, 2, 1)
 	)
-	acc, err := b.ImportECDSA(testKey, "")
+	acc, err := b.ImportECDSA(defaultSenderKey, "")
 	if err != nil {
 		t.Fatalf("failed to create test account: %v", err)
 	}
 	if err := b.Unlock(acc, ""); err != nil {
 		t.Fatalf("failed to unlock account: %v\n", err)
+	}
+	// Extra accounts must be imported up front: accounts imported after
+	// AddBackend are picked up asynchronously, so a test registering them
+	// on the fly can fail unexpectedly.
+	for _, ta := range extraAccs {
+		extra, err := b.ImportECDSA(ta.key, "")
+		if err != nil {
+			t.Fatalf("failed to import test account: %v", err)
+		}
+		if ta.unlock {
+			if err := b.Unlock(extra, ""); err != nil {
+				t.Fatalf("failed to unlock account: %v\n", err)
+			}
+		}
 	}
 	am.AddBackend(b)
 	return am, acc
@@ -431,9 +459,16 @@ type testBackend struct {
 	pending *types.Block
 	accman  *accounts.Manager
 	acc     accounts.Account
+
+	// sentTx records the last transaction passed to SendTx.
+	sentTx *types.Transaction
 }
 
 func newTestBackend(t *testing.T, n int, gspec *core.Genesis, engine consensus.Engine, generator func(i int, b *core.BlockGen)) *testBackend {
+	return newTestBackendWithAccounts(t, n, gspec, engine, generator, nil)
+}
+
+func newTestBackendWithAccounts(t *testing.T, n int, gspec *core.Genesis, engine consensus.Engine, generator func(i int, b *core.BlockGen), extraAccs []testAccount) *testBackend {
 	var (
 		cacheConfig = &core.CacheConfig{
 			TrieCleanLimit:    256,
@@ -443,7 +478,7 @@ func newTestBackend(t *testing.T, n int, gspec *core.Genesis, engine consensus.E
 			TrieDirtyDisabled: true, // Archive mode
 		}
 	)
-	accman, acc := newTestAccountManager(t)
+	accman, acc := newTestAccountManager(t, extraAccs)
 	gspec.Alloc[acc.Address] = types.Account{Balance: big.NewInt(params.Ether)}
 	// Generate blocks for testing
 	db, blocks, _ := core.GenerateChainWithGenesis(gspec, engine, n, generator)
@@ -582,8 +617,9 @@ func (b testBackend) SubscribeChainHeadEvent(ch chan<- core.ChainHeadEvent) even
 func (b testBackend) SubscribeChainSideEvent(ch chan<- core.ChainSideEvent) event.Subscription {
 	panic("implement me")
 }
-func (b testBackend) SendTx(ctx context.Context, signedTx *types.Transaction) error {
-	panic("implement me")
+func (b *testBackend) SendTx(ctx context.Context, signedTx *types.Transaction) error {
+	b.sentTx = signedTx
+	return nil
 }
 func (b testBackend) GetTransaction(ctx context.Context, txHash common.Hash) (bool, *types.Transaction, common.Hash, uint64, uint64, error) {
 	tx, blockHash, blockNumber, index := rawdb.ReadTransaction(b.db, txHash)
@@ -627,26 +663,40 @@ func TestEstimateGas(t *testing.T) {
 	t.Parallel()
 	// Initialize test accounts
 	var (
-		accounts = newAccounts(2)
-		genesis  = &core.Genesis{
-			Config: params.MergedTestChainConfig,
+		nodeKey, _ = crypto.HexToECDSA("9c1d1ede9b6cb8cdcd1991d9cd911dfc40ca95d31451f7a2f17dd955f2f6956e")
+		nodeAddr   = crypto.PubkeyToAddress(nodeKey.PublicKey)
+		accounts   = newAccounts(4)
+		genesis    = &core.Genesis{
+			Config: params.AllDevChainProtocolChanges,
 			Alloc: types.GenesisAlloc{
-				accounts[0].addr: {Balance: big.NewInt(params.Ether)},
-				accounts[1].addr: {Balance: big.NewInt(params.Ether)},
+				accounts[0].addr: {Balance: new(big.Int).Mul(big.NewInt(10), big.NewInt(params.Ether))},
+				accounts[1].addr: {Balance: new(big.Int).Mul(big.NewInt(10), big.NewInt(params.Ether))},
+				accounts[2].addr: {Balance: big.NewInt(params.Ether), Code: append(types.DelegationPrefix, accounts[3].addr.Bytes()...)},
 			},
+			Difficulty: big.NewInt(1),
+			ExtraData:  genExtraData(nodeKey),
 		}
 		genBlocks      = 10
 		signer         = types.HomesteadSigner{}
 		randomAccounts = newAccounts(2)
+
+		config = wbft.DefaultConfig
+		memDB  = rawdb.NewMemoryDatabase()
 	)
-	api := NewBlockChainAPI(newTestBackend(t, genBlocks, genesis, beacon.New(ethash.NewFaker()), func(i int, b *core.BlockGen) {
+	api := NewBlockChainAPI(newTestBackend(t, genBlocks, genesis, wbftBackend.New(config, nodeKey, memDB), func(i int, b *core.BlockGen) {
 		// Transfer from account[0] to account[1]
 		//    value: 1000 wei
 		//    fee:   0 wei
 		tx, _ := types.SignTx(types.NewTx(&types.LegacyTx{Nonce: uint64(i), To: &accounts[1].addr, Value: big.NewInt(1000), Gas: params.TxGas, GasPrice: b.BaseFee(), Data: nil}), signer, accounts[0].key)
+		b.SetCoinbase(nodeAddr) // WBFT matters who is coinbase
 		b.AddTx(tx)
-		b.SetPoS()
 	}))
+
+	setCodeAuthorization, _ := types.SignSetCode(accounts[0].key, types.SetCodeAuthorization{
+		Address: accounts[0].addr,
+		Nonce:   uint64(genBlocks + 1),
+	})
+
 	var testSuite = []struct {
 		blockNumber rpc.BlockNumber
 		call        TransactionArgs
@@ -757,6 +807,69 @@ func TestEstimateGas(t *testing.T) {
 			},
 			want: 21000,
 		},
+		{
+			blockNumber: rpc.LatestBlockNumber,
+			call: TransactionArgs{
+				From:  &accounts[0].addr,
+				To:    &accounts[2].addr,
+				Value: (*hexutil.Big)(big.NewInt(1)),
+			},
+			want: 21000,
+		},
+		// Should be able to send as EIP-7702 delegated account.
+		{
+			blockNumber: rpc.LatestBlockNumber,
+			call: TransactionArgs{
+				From:  &accounts[2].addr,
+				To:    &accounts[1].addr,
+				Value: (*hexutil.Big)(big.NewInt(1)),
+			},
+			want: 21000,
+		},
+		// Should be able to estimate SetCodeTx.
+		{
+			blockNumber: rpc.LatestBlockNumber,
+			call: TransactionArgs{
+				From:              &accounts[0].addr,
+				To:                &accounts[1].addr,
+				Value:             (*hexutil.Big)(big.NewInt(0)),
+				AuthorizationList: []types.SetCodeAuthorization{setCodeAuthorization},
+			},
+			want: 46000,
+		},
+		// Should retrieve the code of 0xef0001 || accounts[0].addr and return an invalid opcode error.
+		{
+			blockNumber: rpc.LatestBlockNumber,
+			call: TransactionArgs{
+				From:              &accounts[0].addr,
+				To:                &accounts[0].addr,
+				Value:             (*hexutil.Big)(big.NewInt(0)),
+				AuthorizationList: []types.SetCodeAuthorization{setCodeAuthorization},
+			},
+			expectErr: errors.New("invalid opcode: opcode 0xef not defined"),
+		},
+		// SetCodeTx with empty authorization list should fail.
+		{
+			blockNumber: rpc.LatestBlockNumber,
+			call: TransactionArgs{
+				From:              &accounts[0].addr,
+				To:                &common.Address{},
+				Value:             (*hexutil.Big)(big.NewInt(0)),
+				AuthorizationList: []types.SetCodeAuthorization{},
+			},
+			expectErr: core.ErrEmptyAuthList,
+		},
+		// SetCodeTx with nil `to` should fail.
+		{
+			blockNumber: rpc.LatestBlockNumber,
+			call: TransactionArgs{
+				From:              &accounts[0].addr,
+				To:                nil,
+				Value:             (*hexutil.Big)(big.NewInt(0)),
+				AuthorizationList: []types.SetCodeAuthorization{setCodeAuthorization},
+			},
+			expectErr: core.ErrSetCodeTxCreate,
+		},
 	}
 	for i, tc := range testSuite {
 		result, err := api.EstimateGas(context.Background(), tc.call, &rpc.BlockNumberOrHash{BlockNumber: &tc.blockNumber}, &tc.overrides)
@@ -766,7 +879,9 @@ func TestEstimateGas(t *testing.T) {
 				continue
 			}
 			if !errors.Is(err, tc.expectErr) {
-				t.Errorf("test %d: error mismatch, want %v, have %v", i, tc.expectErr, err)
+				if err.Error() != tc.expectErr.Error() {
+					t.Errorf("test %d: error mismatch, want %v, have %v", i, tc.expectErr, err)
+				}
 			}
 			continue
 		}
@@ -784,25 +899,31 @@ func TestCall(t *testing.T) {
 	t.Parallel()
 	// Initialize test accounts
 	var (
-		accounts = newAccounts(3)
-		genesis  = &core.Genesis{
-			Config: params.MergedTestChainConfig,
+		nodeKey, _ = crypto.HexToECDSA("9c1d1ede9b6cb8cdcd1991d9cd911dfc40ca95d31451f7a2f17dd955f2f6956e")
+		nodeAddr   = crypto.PubkeyToAddress(nodeKey.PublicKey)
+		accounts   = newAccounts(3)
+		genesis    = &core.Genesis{
+			Config: params.AllDevChainProtocolChanges,
 			Alloc: types.GenesisAlloc{
 				accounts[0].addr: {Balance: big.NewInt(params.Ether)},
 				accounts[1].addr: {Balance: big.NewInt(params.Ether)},
 				accounts[2].addr: {Balance: big.NewInt(params.Ether)},
 			},
+			Difficulty: big.NewInt(1),
+			ExtraData:  genExtraData(nodeKey),
 		}
 		genBlocks = 10
 		signer    = types.HomesteadSigner{}
+		config    = wbft.DefaultConfig
+		memDB     = rawdb.NewMemoryDatabase()
 	)
-	api := NewBlockChainAPI(newTestBackend(t, genBlocks, genesis, beacon.New(ethash.NewFaker()), func(i int, b *core.BlockGen) {
+	api := NewBlockChainAPI(newTestBackend(t, genBlocks, genesis, wbftBackend.New(config, nodeKey, memDB), func(i int, b *core.BlockGen) {
 		// Transfer from account[0] to account[1]
 		//    value: 1000 wei
 		//    fee:   0 wei
 		tx, _ := types.SignTx(types.NewTx(&types.LegacyTx{Nonce: uint64(i), To: &accounts[1].addr, Value: big.NewInt(1000), Gas: params.TxGas, GasPrice: b.BaseFee(), Data: nil}), signer, accounts[0].key)
+		b.SetCoinbase(nodeAddr) // WBFT matters who is coinbase
 		b.AddTx(tx)
-		b.SetPoS()
 	}))
 	randomAccounts := newAccounts(3)
 	var testSuite = []struct {
@@ -934,22 +1055,22 @@ func TestCall(t *testing.T) {
 			},
 			expectErr: core.ErrBlobTxCreate,
 		},
-		// BLOBHASH opcode
-		{
-			blockNumber: rpc.LatestBlockNumber,
-			call: TransactionArgs{
-				From:       &accounts[1].addr,
-				To:         &randomAccounts[2].addr,
-				BlobHashes: []common.Hash{common.Hash{0x01, 0x22}},
-				BlobFeeCap: (*hexutil.Big)(big.NewInt(1)),
-			},
-			overrides: StateOverride{
-				randomAccounts[2].addr: {
-					Code: hex2Bytes("60004960005260206000f3"),
-				},
-			},
-			want: "0x0122000000000000000000000000000000000000000000000000000000000000",
-		},
+		// BLOBHASH opcode ( skipping cancun fork )
+		// {
+		// 	blockNumber: rpc.LatestBlockNumber,
+		// 	call: TransactionArgs{
+		// 		From:       &accounts[1].addr,
+		// 		To:         &randomAccounts[2].addr,
+		// 		BlobHashes: []common.Hash{common.Hash{0x01, 0x22}},
+		// 		BlobFeeCap: (*hexutil.Big)(big.NewInt(1)),
+		// 	},
+		// 	overrides: StateOverride{
+		// 		randomAccounts[2].addr: {
+		// 			Code: hex2Bytes("60004960005260206000f3"),
+		// 		},
+		// 	},
+		// 	want: "0x0122000000000000000000000000000000000000000000000000000000000000",
+		// },
 	}
 	for i, tc := range testSuite {
 		result, err := api.Call(context.Background(), tc.call, &rpc.BlockNumberOrHash{BlockNumber: &tc.blockNumber}, &tc.overrides, &tc.blockOverrides)
@@ -976,45 +1097,334 @@ func TestCall(t *testing.T) {
 	}
 }
 
+func TestSendTransaction(t *testing.T) {
+	testTransactionAPI(t, func(api *TransactionAPI, b *testBackend, args TransactionArgs) (*types.Transaction, error) {
+		b.sentTx = nil
+		if _, err := api.SendTransaction(context.Background(), args); err != nil {
+			return nil, err
+		}
+		if b.sentTx == nil {
+			return nil, errors.New("transaction was not submitted")
+		}
+		return b.sentTx, nil
+	})
+}
+
 func TestSignTransaction(t *testing.T) {
+	testTransactionAPI(t, func(api *TransactionAPI, b *testBackend, args TransactionArgs) (*types.Transaction, error) {
+		res, err := api.SignTransaction(context.Background(), args)
+		if err != nil {
+			return nil, err
+		}
+		return res.Tx, nil
+	})
+}
+
+func testTransactionAPI(t *testing.T, exec func(api *TransactionAPI, b *testBackend, args TransactionArgs) (*types.Transaction, error)) {
 	t.Parallel()
 	// Initialize test accounts
 	var (
-		key, _  = crypto.HexToECDSA("8a1f9a8f95be41cd7ccb6168179afb4504aefe388d1e14474d32c45c72ce7b7a")
-		to      = crypto.PubkeyToAddress(key.PublicKey)
-		genesis = &core.Genesis{
-			Config: params.MergedTestChainConfig,
-			Alloc:  types.GenesisAlloc{},
+		nodeKey, _ = crypto.HexToECDSA("9c1d1ede9b6cb8cdcd1991d9cd911dfc40ca95d31451f7a2f17dd955f2f6956e")
+		key, _     = crypto.HexToECDSA("8a1f9a8f95be41cd7ccb6168179afb4504aefe388d1e14474d32c45c72ce7b7a")
+		to         = crypto.PubkeyToAddress(key.PublicKey)
+		genesis    = &core.Genesis{
+			Config:     params.AllDevChainProtocolChanges,
+			Alloc:      types.GenesisAlloc{},
+			Difficulty: big.NewInt(1),
+			ExtraData:  genExtraData(nodeKey),
 		}
+
+		config = wbft.DefaultConfig
+		memDB  = rawdb.NewMemoryDatabase()
+
+		// The fee payer key is fixed so the fee payer signature stays deterministic.
+		feePayerKey, _ = crypto.HexToECDSA("45a915e4d060149eb4365960e6a7a45f334393093061116b197e3240065ff2d8")
+		lockedKey, _   = crypto.GenerateKey()
+		feePayer       = crypto.PubkeyToAddress(feePayerKey.PublicKey)
+		locked         = crypto.PubkeyToAddress(lockedKey.PublicKey)
+		unknown        = newAccounts(1)[0].addr
 	)
-	b := newTestBackend(t, 1, genesis, beacon.New(ethash.NewFaker()), func(i int, b *core.BlockGen) {
-		b.SetPoS()
+	b := newTestBackendWithAccounts(t, 1, genesis, wbftBackend.New(config, nodeKey, memDB), func(i int, b *core.BlockGen) {}, []testAccount{
+		{key: feePayerKey, unlock: true},
+		{key: lockedKey},
 	})
 	api := NewTransactionAPI(b, nil)
-	res, err := api.FillTransaction(context.Background(), TransactionArgs{
+
+	// Prepare a filled transfer and a sender-signed copy shared by the cases.
+	filled, err := api.FillTransaction(context.Background(), TransactionArgs{
 		From:  &b.acc.Address,
 		To:    &to,
 		Value: (*hexutil.Big)(big.NewInt(1)),
 	})
 	if err != nil {
-		t.Fatalf("failed to fill tx defaults: %v\n", err)
+		t.Fatalf("failed to fill tx defaults: %v", err)
+	}
+	signedBySender, err := types.SignTx(filled.Tx, types.LatestSignerForChainID(b.ChainConfig().ChainID), defaultSenderKey)
+	if err != nil {
+		t.Fatalf("failed to sign tx as sender: %v", err)
 	}
 
-	res, err = api.SignTransaction(context.Background(), argsFromTransaction(res.Tx, b.acc.Address))
+	replaceSigner := func(args TransactionArgs, signer common.Address) TransactionArgs {
+		if args.FeePayer != nil {
+			args.FeePayer = &signer
+		} else {
+			args.From = &signer
+		}
+		return args
+	}
+
+	tests := []struct {
+		name string
+		args TransactionArgs
+		want string
+	}{
+		{
+			name: "dynamic fee tx",
+			args: argsFromTransaction(filled.Tx, b.acc.Address),
+			want: `{"type":"0x2","chainId":"0x539","nonce":"0x0","to":"0x703c4b2bd70c169f5717101caee543299fc946c7","gas":"0x5208","gasPrice":null,"maxPriorityFeePerGas":"0x0","maxFeePerGas":"0x684ee180","value":"0x1","input":"0x","accessList":[],"v":"0x0","r":"0x9677c1288c12e7777a4cf1e2a7210d038e72bb60f459bb7a8cb3effed8dfeee5","s":"0x35c797336f0ca127d33afdf68fea5fa7313a77e1128a625647901fc6f5768d31","yParity":"0x0","hash":"0xa684942a3471a1b9fad98f184536ad189bf5e77064000417c7e6b5d6effd4885"}`,
+		},
+		{
+			name: "fee delegated tx",
+			args: feeDelegateArgs(signedBySender, b.acc.Address, feePayer),
+			want: `{"type":"0x16","chainId":"0x539","nonce":"0x0","to":"0x703c4b2bd70c169f5717101caee543299fc946c7","gas":"0x5208","gasPrice":null,"maxPriorityFeePerGas":"0x0","maxFeePerGas":"0x684ee180","value":"0x1","input":"0x","accessList":[],"v":"0x0","r":"0x9677c1288c12e7777a4cf1e2a7210d038e72bb60f459bb7a8cb3effed8dfeee5","s":"0x35c797336f0ca127d33afdf68fea5fa7313a77e1128a625647901fc6f5768d31","yParity":"0x0","hash":"0x76a77721bff583450b7646ebb36b8ce8981fdb562a530a448f15d52597c338be","feePayer":"0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b","fv":"0x0","fr":"0x5858ee36214a77b6dfe542fdf3a1d1b57027c5b13dfdd88554d4d946c11806a2","fs":"0xb67ec69707ff8f36ad60a14b240c7d3640cdef1fbabafe092a5763ce4c82d99"}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Requests must fail while the signing account is unavailable.
+			if _, err := exec(api, b, replaceSigner(tt.args, unknown)); !errors.Is(err, accounts.ErrUnknownAccount) {
+				t.Fatalf("error mismatch for unknown account: have %v, want %v", err, accounts.ErrUnknownAccount)
+			}
+			if _, err := exec(api, b, replaceSigner(tt.args, locked)); !errors.Is(err, keystore.ErrLocked) {
+				t.Fatalf("error mismatch for locked account: have %v, want %v", err, keystore.ErrLocked)
+			}
+
+			signed, err := exec(api, b, tt.args)
+			if err != nil {
+				t.Fatalf("failed to process tx: %v", err)
+			}
+			tx, err := json.Marshal(signed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(tx, []byte(tt.want)) {
+				t.Errorf("result mismatch. Have:\n%s\nWant:\n%s\n", tx, tt.want)
+			}
+		})
+	}
+}
+
+func feeDelegateArgs(signedTx *types.Transaction, from, feePayer common.Address) TransactionArgs {
+	args := argsFromTransaction(signedTx, from)
+	v, r, s := signedTx.RawSignatureValues()
+	args.FeePayer = &feePayer
+	args.V = (*hexutil.Big)(v)
+	args.R = (*hexutil.Big)(r)
+	args.S = (*hexutil.Big)(s)
+	return args
+}
+
+func TestSignRawFeeDelegateTransaction(t *testing.T) {
+	t.Parallel()
+	// Initialize test accounts
+	var (
+		nodeKey, _ = crypto.HexToECDSA("9c1d1ede9b6cb8cdcd1991d9cd911dfc40ca95d31451f7a2f17dd955f2f6956e")
+		key, _     = crypto.HexToECDSA("8a1f9a8f95be41cd7ccb6168179afb4504aefe388d1e14474d32c45c72ce7b7a")
+		to         = crypto.PubkeyToAddress(key.PublicKey)
+		genesis    = &core.Genesis{
+			Config:     params.AllDevChainProtocolChanges,
+			Alloc:      types.GenesisAlloc{},
+			Difficulty: big.NewInt(1),
+			ExtraData:  genExtraData(nodeKey),
+		}
+
+		config = wbft.DefaultConfig
+		memDB  = rawdb.NewMemoryDatabase()
+
+		// The fee payer key is fixed so the fee payer signature stays deterministic.
+		feePayerKey, _ = crypto.HexToECDSA("45a915e4d060149eb4365960e6a7a45f334393093061116b197e3240065ff2d8")
+		feePayer       = crypto.PubkeyToAddress(feePayerKey.PublicKey)
+	)
+	b := newTestBackendWithAccounts(t, 1, genesis, wbftBackend.New(config, nodeKey, memDB), func(i int, b *core.BlockGen) {}, []testAccount{
+		{key: feePayerKey, unlock: true},
+	})
+	api := NewTransactionAPI(b, nil)
+
+	// signRaw returns the raw bytes of tx signed by the default sender.
+	signRaw := func(tx *types.Transaction) []byte {
+		signed, err := types.SignTx(tx, types.LatestSignerForChainID(b.ChainConfig().ChainID), defaultSenderKey)
+		if err != nil {
+			t.Fatalf("failed to sign tx as sender: %v", err)
+		}
+		raw, err := signed.MarshalBinary()
+		if err != nil {
+			t.Fatalf("failed to encode tx: %v", err)
+		}
+		return raw
+	}
+
+	filled, err := api.FillTransaction(context.Background(), TransactionArgs{
+		From:  &b.acc.Address,
+		To:    &to,
+		Value: (*hexutil.Big)(big.NewInt(1)),
+	})
 	if err != nil {
-		t.Fatalf("failed to sign tx: %v\n", err)
+		t.Fatalf("failed to fill tx defaults: %v", err)
+	}
+	rawTx := signRaw(filled.Tx)
+
+	// FeePayer is mandatory.
+	if _, err := api.SignRawFeeDelegateTransaction(context.Background(), TransactionArgs{}, rawTx); err == nil {
+		t.Fatal("expected error for missing fee payer")
+	}
+
+	// Only dynamic fee transactions can be fee-delegated.
+	rawLegacy := signRaw(types.NewTx(&types.LegacyTx{GasPrice: big.NewInt(1), Gas: 21000, To: &to}))
+	if _, err := api.SignRawFeeDelegateTransaction(context.Background(), TransactionArgs{FeePayer: &feePayer}, rawLegacy); err == nil {
+		t.Fatal("expected error for non dynamic fee sender tx")
+	}
+
+	res, err := api.SignRawFeeDelegateTransaction(context.Background(), TransactionArgs{FeePayer: &feePayer}, rawTx)
+	if err != nil {
+		t.Fatalf("failed to sign tx as fee payer: %v", err)
 	}
 	tx, err := json.Marshal(res.Tx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	expect := `{"type":"0x2","chainId":"0x1","nonce":"0x0","to":"0x703c4b2bd70c169f5717101caee543299fc946c7","gas":"0x5208","gasPrice":null,"maxPriorityFeePerGas":"0x0","maxFeePerGas":"0x684ee180","value":"0x1","input":"0x","accessList":[],"v":"0x0","r":"0x8fabeb142d585dd9247f459f7e6fe77e2520c88d50ba5d220da1533cea8b34e1","s":"0x582dd68b21aef36ba23f34e49607329c20d981d30404daf749077f5606785ce7","yParity":"0x0","hash":"0x93927839207cfbec395da84b8a2bc38b7b65d2cb2819e9fef1f091f5b1d4cc8f"}`
-	if !bytes.Equal(tx, []byte(expect)) {
-		t.Errorf("result mismatch. Have:\n%s\nWant:\n%s\n", tx, expect)
+	want := `{"type":"0x16","chainId":"0x539","nonce":"0x0","to":"0x703c4b2bd70c169f5717101caee543299fc946c7","gas":"0x5208","gasPrice":null,"maxPriorityFeePerGas":"0x0","maxFeePerGas":"0x684ee180","value":"0x1","input":"0x","accessList":[],"v":"0x0","r":"0x9677c1288c12e7777a4cf1e2a7210d038e72bb60f459bb7a8cb3effed8dfeee5","s":"0x35c797336f0ca127d33afdf68fea5fa7313a77e1128a625647901fc6f5768d31","yParity":"0x0","hash":"0x76a77721bff583450b7646ebb36b8ce8981fdb562a530a448f15d52597c338be","feePayer":"0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b","fv":"0x0","fr":"0x5858ee36214a77b6dfe542fdf3a1d1b57027c5b13dfdd88554d4d946c11806a2","fs":"0xb67ec69707ff8f36ad60a14b240c7d3640cdef1fbabafe092a5763ce4c82d99"}`
+	if !bytes.Equal(tx, []byte(want)) {
+		t.Errorf("result mismatch. Have:\n%s\nWant:\n%s\n", tx, want)
 	}
 }
 
+func TestSendTransactionFeeDelegateTypeMismatch(t *testing.T) {
+	testFeeDelegateTypeMismatch(t, func(api *TransactionAPI, args TransactionArgs) error {
+		_, err := api.SendTransaction(context.Background(), args)
+		return err
+	})
+}
+
+func TestSignTransactionFeeDelegateTypeMismatch(t *testing.T) {
+	testFeeDelegateTypeMismatch(t, func(api *TransactionAPI, args TransactionArgs) error {
+		_, err := api.SignTransaction(context.Background(), args)
+		return err
+	})
+}
+
+// testFeeDelegateTypeMismatch checks that a fee-delegated request is rejected
+// before the fee payer signs it whenever the assembled transaction is not a
+// fee-delegated one, while a complete request is still accepted.
+func testFeeDelegateTypeMismatch(t *testing.T, exec func(api *TransactionAPI, args TransactionArgs) error) {
+	t.Parallel()
+	var (
+		nodeKey, _ = crypto.HexToECDSA("9c1d1ede9b6cb8cdcd1991d9cd911dfc40ca95d31451f7a2f17dd955f2f6956e")
+		key, _     = crypto.HexToECDSA("8a1f9a8f95be41cd7ccb6168179afb4504aefe388d1e14474d32c45c72ce7b7a")
+		to         = crypto.PubkeyToAddress(key.PublicKey)
+		genesis    = &core.Genesis{
+			Config:     params.AllDevChainProtocolChanges,
+			Alloc:      types.GenesisAlloc{},
+			Difficulty: big.NewInt(1),
+			ExtraData:  genExtraData(nodeKey),
+		}
+
+		config = wbft.DefaultConfig
+		memDB  = rawdb.NewMemoryDatabase()
+
+		// The fee payer key is fixed so the fee payer signature stays deterministic.
+		feePayerKey, _ = crypto.HexToECDSA("45a915e4d060149eb4365960e6a7a45f334393093061116b197e3240065ff2d8")
+		feePayer       = crypto.PubkeyToAddress(feePayerKey.PublicKey)
+	)
+	b := newTestBackendWithAccounts(t, 1, genesis, wbftBackend.New(config, nodeKey, memDB), func(i int, b *core.BlockGen) {}, []testAccount{
+		{key: feePayerKey, unlock: true},
+	})
+	api := NewTransactionAPI(b, nil)
+	signer := types.LatestSignerForChainID(b.ChainConfig().ChainID)
+
+	// signAsSender signs tx with the default sender and returns its raw
+	// signature values.
+	signAsSender := func(tx *types.Transaction) (v, r, s *big.Int) {
+		signed, err := types.SignTx(tx, signer, defaultSenderKey)
+		if err != nil {
+			t.Fatalf("failed to sign tx as sender: %v", err)
+		}
+		return signed.RawSignatureValues()
+	}
+
+	t.Run("missing sender signature", func(t *testing.T) {
+		filled, err := api.FillTransaction(context.Background(), TransactionArgs{
+			From:  &b.acc.Address,
+			To:    &to,
+			Value: (*hexutil.Big)(big.NewInt(1)),
+		})
+		if err != nil {
+			t.Fatalf("failed to fill tx defaults: %v", err)
+		}
+		// A request missing the sender's signature assembles a plain dynamic fee
+		// transaction instead of a fee-delegated one.
+		args := argsFromTransaction(filled.Tx, b.acc.Address)
+		args.FeePayer = &feePayer
+
+		if err := exec(api, args); err == nil || !strings.Contains(err.Error(), "fee delegate tx type mismatch") {
+			t.Fatalf("expected fee delegate tx type mismatch error, got %v", err)
+		}
+	})
+	t.Run("legacy sender tx", func(t *testing.T) {
+		nonce := hexutil.Uint64(0)
+		gas := hexutil.Uint64(params.TxGas)
+		gasPrice := big.NewInt(1)
+		legacyTx := types.NewTx(&types.LegacyTx{
+			Nonce:    uint64(nonce),
+			GasPrice: gasPrice,
+			Gas:      uint64(gas),
+			To:       &to,
+			Value:    big.NewInt(1),
+		})
+		legacyV, legacyR, legacyS := signAsSender(legacyTx)
+		// A request carrying a legacy (gasPrice) sender transaction assembles a
+		// legacy transaction: FeePayer and the sender signature are present, but
+		// the type is still not fee-delegated.
+		args := TransactionArgs{
+			From:     &b.acc.Address,
+			To:       &to,
+			Gas:      &gas,
+			GasPrice: (*hexutil.Big)(gasPrice),
+			Value:    (*hexutil.Big)(big.NewInt(1)),
+			Nonce:    &nonce,
+			FeePayer: &feePayer,
+			V:        (*hexutil.Big)(legacyV),
+			R:        (*hexutil.Big)(legacyR),
+			S:        (*hexutil.Big)(legacyS),
+		}
+
+		if err := exec(api, args); err == nil || !strings.Contains(err.Error(), "fee delegate tx type mismatch") {
+			t.Fatalf("expected fee delegate tx type mismatch error, got %v", err)
+		}
+	})
+	t.Run("complete fee-delegated request", func(t *testing.T) {
+		filled, err := api.FillTransaction(context.Background(), TransactionArgs{
+			From:  &b.acc.Address,
+			To:    &to,
+			Value: (*hexutil.Big)(big.NewInt(1)),
+		})
+		if err != nil {
+			t.Fatalf("failed to fill tx defaults: %v", err)
+		}
+		senderV, senderR, senderS := signAsSender(filled.Tx)
+		args := argsFromTransaction(filled.Tx, b.acc.Address)
+		args.FeePayer = &feePayer
+		args.V = (*hexutil.Big)(senderV)
+		args.R = (*hexutil.Big)(senderR)
+		args.S = (*hexutil.Big)(senderS)
+
+		if err := exec(api, args); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+}
+
 func TestSignBlobTransaction(t *testing.T) {
+	t.Skip("Skipping cancun fork")
 	t.Parallel()
 	// Initialize test accounts
 	var (
@@ -1049,6 +1459,7 @@ func TestSignBlobTransaction(t *testing.T) {
 }
 
 func TestSendBlobTransaction(t *testing.T) {
+	t.Skip("Skipping cancun fork")
 	t.Parallel()
 	// Initialize test accounts
 	var (
@@ -1082,6 +1493,7 @@ func TestSendBlobTransaction(t *testing.T) {
 }
 
 func TestFillBlobTransaction(t *testing.T) {
+	t.Skip("Skipping cancun fork")
 	t.Parallel()
 	// Initialize test accounts
 	var (
@@ -1272,10 +1684,14 @@ func TestFillBlobTransaction(t *testing.T) {
 
 func argsFromTransaction(tx *types.Transaction, from common.Address) TransactionArgs {
 	var (
-		gas   = tx.Gas()
-		nonce = tx.Nonce()
-		input = tx.Data()
+		gas        = tx.Gas()
+		nonce      = tx.Nonce()
+		input      = tx.Data()
+		accessList *types.AccessList
 	)
+	if acl := tx.AccessList(); acl != nil {
+		accessList = &acl
+	}
 	return TransactionArgs{
 		From:                 &from,
 		To:                   tx.To(),
@@ -1286,10 +1702,9 @@ func argsFromTransaction(tx *types.Transaction, from common.Address) Transaction
 		Nonce:                (*hexutil.Uint64)(&nonce),
 		Input:                (*hexutil.Bytes)(&input),
 		ChainID:              (*hexutil.Big)(tx.ChainId()),
-		// TODO: impl accessList conversion
-		//AccessList: tx.AccessList(),
-		BlobFeeCap: (*hexutil.Big)(tx.BlobGasFeeCap()),
-		BlobHashes: tx.BlobHashes(),
+		AccessList:           accessList,
+		BlobFeeCap:           (*hexutil.Big)(tx.BlobGasFeeCap()),
+		BlobHashes:           tx.BlobHashes(),
 	}
 }
 
@@ -1377,7 +1792,11 @@ func TestRPCMarshalBlock(t *testing.T) {
 				"stateRoot": "0x0000000000000000000000000000000000000000000000000000000000000000",
 				"timestamp": "0x0",
 				"transactionsRoot": "0x661a9febcfa8f1890af549b874faf9fa274aede26ef489d9db0b25daa569450e",
-				"uncles": []
+				"uncles": [],
+				"fees":null,
+				"minerNodeId":"0x",
+				"minerNodeSig":"0x",
+				"rewards":"0x"
 			}`,
 		},
 		// only tx hashes
@@ -1408,8 +1827,12 @@ func TestRPCMarshalBlock(t *testing.T) {
 					"0x12e1f81207b40c3bdcc13c0ee18f5f86af6d31754d57a0ea1b0d4cfef21abef1"
 				],
 				"transactionsRoot": "0x661a9febcfa8f1890af549b874faf9fa274aede26ef489d9db0b25daa569450e",
-				"uncles": []
-			}`,
+				"uncles": [],
+				"fees":null,
+				"minerNodeId":"0x",
+				"minerNodeSig":"0x",
+				"rewards":"0x"
+				}`,
 		},
 		// full tx details
 		{
@@ -1511,7 +1934,11 @@ func TestRPCMarshalBlock(t *testing.T) {
 					}
 				],
 				"transactionsRoot": "0x661a9febcfa8f1890af549b874faf9fa274aede26ef489d9db0b25daa569450e",
-				"uncles": []
+				"uncles": [],
+				"fees":null,
+				"minerNodeId":"0x",
+				"minerNodeSig":"0x",
+				"rewards":"0x"
 			}`,
 		},
 	}
@@ -1527,21 +1954,27 @@ func TestRPCMarshalBlock(t *testing.T) {
 	}
 }
 
+// If this test fails, it means that the test data is not up to date with the
+// current block structure. Please run `WRITE_TEST_FILES=y go test -count 1 ./internal/ethapi` to resolve it.
 func TestRPCGetBlockOrHeader(t *testing.T) {
 	t.Parallel()
 
 	// Initialize test accounts
 	var (
+		nodeKey, _ = crypto.HexToECDSA("9c1d1ede9b6cb8cdcd1991d9cd911dfc40ca95d31451f7a2f17dd955f2f6956e")
 		acc1Key, _ = crypto.HexToECDSA("8a1f9a8f95be41cd7ccb6168179afb4504aefe388d1e14474d32c45c72ce7b7a")
 		acc2Key, _ = crypto.HexToECDSA("49a7b37aa6f6645917e7b807e9d1c00d4fa71f18343b0d4122a4d2df64dd6fee")
+		nodeAddr   = crypto.PubkeyToAddress(nodeKey.PublicKey)
 		acc1Addr   = crypto.PubkeyToAddress(acc1Key.PublicKey)
 		acc2Addr   = crypto.PubkeyToAddress(acc2Key.PublicKey)
 		genesis    = &core.Genesis{
-			Config: params.TestChainConfig,
+			Config: params.AllDevChainProtocolChanges,
 			Alloc: types.GenesisAlloc{
 				acc1Addr: {Balance: big.NewInt(params.Ether)},
 				acc2Addr: {Balance: big.NewInt(params.Ether)},
 			},
+			Difficulty: big.NewInt(1),
+			ExtraData:  genExtraData(nodeKey),
 		}
 		genBlocks = 10
 		signer    = types.HomesteadSigner{}
@@ -1560,12 +1993,16 @@ func TestRPCGetBlockOrHeader(t *testing.T) {
 			Amount:    10,
 		}
 		pending = types.NewBlockWithWithdrawals(&types.Header{Number: big.NewInt(11), Time: 42}, []*types.Transaction{tx}, nil, nil, []*types.Withdrawal{withdrawal}, blocktest.NewHasher())
+
+		config = wbft.DefaultConfig
+		memDB  = rawdb.NewMemoryDatabase()
 	)
-	backend := newTestBackend(t, genBlocks, genesis, ethash.NewFaker(), func(i int, b *core.BlockGen) {
+	backend := newTestBackend(t, genBlocks, genesis, wbftBackend.New(config, nodeKey, memDB), func(i int, b *core.BlockGen) {
 		// Transfer from account[0] to account[1]
 		//    value: 1000 wei
 		//    fee:   0 wei
 		tx, _ := types.SignTx(types.NewTx(&types.LegacyTx{Nonce: uint64(i), To: &acc2Addr, Value: big.NewInt(1000), Gas: params.TxGas, GasPrice: b.BaseFee(), Data: nil}), signer, acc1Key)
+		b.SetCoinbase(nodeAddr) // WBFT matters who is coinbase
 		b.AddTx(tx)
 	})
 	backend.setPendingBlock(pending)
@@ -1781,16 +2218,37 @@ func TestRPCGetBlockOrHeader(t *testing.T) {
 	}
 }
 
+func genExtraData(validatorPrvKey *ecdsa.PrivateKey) []byte {
+	blsKey, _ := bls.DeriveFromECDSA(validatorPrvKey)
+	sampleExtra := &types.WBFTExtra{
+		VanityData: []byte("WEMIX Dalgona chain block"),
+		EpochInfo: &types.EpochInfo{
+			Stakers: []*types.Staker{
+				{Addr: crypto.PubkeyToAddress(validatorPrvKey.PublicKey), Diligence: types.DefaultDiligence},
+			},
+			Stabilizing:   true,
+			Validators:    []uint32{0},
+			BLSPublicKeys: [][]byte{blsKey.PublicKey().Marshal()},
+		},
+		PreparedSeal:  &types.WBFTAggregatedSeal{},
+		CommittedSeal: &types.WBFTAggregatedSeal{},
+		Round:         0,
+	}
+	b, _ := rlp.EncodeToBytes(sampleExtra)
+	return b
+}
+
 func setupReceiptBackend(t *testing.T, genBlocks int) (*testBackend, []common.Hash) {
-	config := *params.MergedTestChainConfig
 	var (
+		nodeKey, _ = crypto.HexToECDSA("9c1d1ede9b6cb8cdcd1991d9cd911dfc40ca95d31451f7a2f17dd955f2f6956e")
 		acc1Key, _ = crypto.HexToECDSA("8a1f9a8f95be41cd7ccb6168179afb4504aefe388d1e14474d32c45c72ce7b7a")
 		acc2Key, _ = crypto.HexToECDSA("49a7b37aa6f6645917e7b807e9d1c00d4fa71f18343b0d4122a4d2df64dd6fee")
+		nodeAddr   = crypto.PubkeyToAddress(nodeKey.PublicKey)
 		acc1Addr   = crypto.PubkeyToAddress(acc1Key.PublicKey)
 		acc2Addr   = crypto.PubkeyToAddress(acc2Key.PublicKey)
 		contract   = common.HexToAddress("0000000000000000000000000000000000031ec7")
 		genesis    = &core.Genesis{
-			Config:        &config,
+			Config:        params.AllDevChainProtocolChanges,
 			ExcessBlobGas: new(uint64),
 			BlobGasUsed:   new(uint64),
 			Alloc: types.GenesisAlloc{
@@ -1808,17 +2266,20 @@ func setupReceiptBackend(t *testing.T, genBlocks int) (*testBackend, []common.Ha
 				// }
 				contract: {Balance: big.NewInt(params.Ether), Code: common.FromHex("0x608060405234801561001057600080fd5b506004361061002b5760003560e01c8063a9059cbb14610030575b600080fd5b61004a6004803603810190610045919061016a565b610060565b60405161005791906101c5565b60405180910390f35b60008273ffffffffffffffffffffffffffffffffffffffff163373ffffffffffffffffffffffffffffffffffffffff167fddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef846040516100bf91906101ef565b60405180910390a36001905092915050565b600080fd5b600073ffffffffffffffffffffffffffffffffffffffff82169050919050565b6000610101826100d6565b9050919050565b610111816100f6565b811461011c57600080fd5b50565b60008135905061012e81610108565b92915050565b6000819050919050565b61014781610134565b811461015257600080fd5b50565b6000813590506101648161013e565b92915050565b60008060408385031215610181576101806100d1565b5b600061018f8582860161011f565b92505060206101a085828601610155565b9150509250929050565b60008115159050919050565b6101bf816101aa565b82525050565b60006020820190506101da60008301846101b6565b92915050565b6101e981610134565b82525050565b600060208201905061020460008301846101e0565b9291505056fea2646970667358221220b469033f4b77b9565ee84e0a2f04d496b18160d26034d54f9487e57788fd36d564736f6c63430008120033")},
 			},
+			Difficulty: big.NewInt(1),
+			ExtraData:  genExtraData(nodeKey),
 		}
-		signer   = types.LatestSignerForChainID(params.TestChainConfig.ChainID)
+		signer   = types.LatestSignerForChainID(params.AllCliqueProtocolChanges.ChainID)
 		txHashes = make([]common.Hash, genBlocks)
-	)
 
-	backend := newTestBackend(t, genBlocks, genesis, beacon.New(ethash.NewFaker()), func(i int, b *core.BlockGen) {
+		config = wbft.DefaultConfig
+		memDB  = rawdb.NewMemoryDatabase()
+	)
+	backend := newTestBackend(t, genBlocks, genesis, wbftBackend.New(config, nodeKey, memDB), func(i int, b *core.BlockGen) {
 		var (
 			tx  *types.Transaction
 			err error
 		)
-		b.SetPoS()
 		switch i {
 		case 0:
 			// transfer 1000wei
@@ -1845,25 +2306,26 @@ func setupReceiptBackend(t *testing.T, genBlocks int) (*testBackend, []common.Ha
 				StorageKeys: []common.Hash{{0}},
 			}}
 			tx, err = types.SignTx(types.NewTx(&types.AccessListTx{Nonce: uint64(i), To: nil, Gas: 58100, GasPrice: b.BaseFee(), Data: common.FromHex("0x60806040"), AccessList: accessList}), signer, acc1Key)
-		case 5:
-			// blob tx
-			fee := big.NewInt(500)
-			fee.Add(fee, b.BaseFee())
-			tx, err = types.SignTx(types.NewTx(&types.BlobTx{
-				Nonce:      uint64(i),
-				GasTipCap:  uint256.NewInt(1),
-				GasFeeCap:  uint256.MustFromBig(fee),
-				Gas:        params.TxGas,
-				To:         acc2Addr,
-				BlobFeeCap: uint256.NewInt(1),
-				BlobHashes: []common.Hash{{1}},
-				Value:      new(uint256.Int),
-			}), signer, acc1Key)
+			// case 5: // ( skipping cancun fork )
+			// // blob tx
+			// fee := big.NewInt(500)
+			// fee.Add(fee, b.BaseFee())
+			// tx, err = types.SignTx(types.NewTx(&types.BlobTx{
+			// 	Nonce:      uint64(i),
+			// 	GasTipCap:  uint256.NewInt(1),
+			// 	GasFeeCap:  uint256.MustFromBig(fee),
+			// 	Gas:        params.TxGas,
+			// 	To:         acc2Addr,
+			// 	BlobFeeCap: uint256.NewInt(1),
+			// 	BlobHashes: []common.Hash{{1}},
+			// 	Value:      new(uint256.Int),
+			// }), signer, acc1Key)
 		}
 		if err != nil {
 			t.Errorf("failed to sign tx: %v", err)
 		}
 		if tx != nil {
+			b.SetCoinbase(nodeAddr) // WBFT matters who is coinbase
 			b.AddTx(tx)
 			txHashes[i] = tx.Hash()
 		}
@@ -1918,11 +2380,11 @@ func TestRPCGetTransactionReceipt(t *testing.T) {
 			txHash: common.HexToHash("deadbeef"),
 			file:   "txhash-notfound",
 		},
-		// 7. blob tx
-		{
-			txHash: txHashes[5],
-			file:   "blob-tx",
-		},
+		// 7. blob tx // ( skipping cancun fork )
+		// {
+		// 	txHash: txHashes[5],
+		// 	file:   "blob-tx",
+		// },
 	}
 
 	for i, tt := range testSuite {
@@ -1943,7 +2405,7 @@ func TestRPCGetBlockReceipts(t *testing.T) {
 	t.Parallel()
 
 	var (
-		genBlocks  = 6
+		genBlocks  = 5
 		backend, _ = setupReceiptBackend(t, genBlocks)
 		api        = NewBlockChainAPI(backend)
 	)
@@ -2016,11 +2478,11 @@ func TestRPCGetBlockReceipts(t *testing.T) {
 			test: rpc.BlockNumberOrHashWithNumber(rpc.BlockNumber(genBlocks + 1)),
 			file: "block-notfound",
 		},
-		// 11. block with blob tx
-		{
-			test: rpc.BlockNumberOrHashWithNumber(rpc.BlockNumber(6)),
-			file: "block-with-blob-tx",
-		},
+		// // 11. block with blob tx // ( skipping cancun fork )
+		// {
+		// 	test: rpc.BlockNumberOrHashWithNumber(rpc.BlockNumber(6)),
+		// 	file: "block-with-blob-tx",
+		// },
 	}
 
 	for i, tt := range testSuite {
@@ -2051,5 +2513,75 @@ func testRPCResponseWithFile(t *testing.T, testid int, result interface{}, rpc s
 	if err != nil {
 		t.Fatalf("error reading expected test file: %s output: %v", outputFile, err)
 	}
-	require.JSONEqf(t, string(want), string(data), "test %d: json not match, want: %s, have: %s", testid, string(want), string(data))
+	require.JSONEqf(t, string(want), string(data), "test %d(%s): json not match, want: %s, have: %s", testid, outputFile, string(want), string(data))
+}
+
+func TestCreateAccessListWithStateOverrides(t *testing.T) {
+	// Initialize test backend
+	genesis := &core.Genesis{
+		Config: params.TestChainConfig,
+		Alloc: types.GenesisAlloc{
+			common.HexToAddress("0x71562b71999873db5b286df957af199ec94617f7"): {Balance: big.NewInt(1000000000000000000)},
+		},
+	}
+	backend := newTestBackend(t, 1, genesis, ethash.NewFaker(), nil)
+
+	// Create a new BlockChainAPI instance
+	api := NewBlockChainAPI(backend)
+
+	// Create test contract code - a simple storage contract
+	//
+	// SPDX-License-Identifier: MIT
+	// pragma solidity ^0.8.0;
+	//
+	// contract SimpleStorage {
+	//     uint256 private value;
+	//
+	//     function retrieve() public view returns (uint256) {
+	//         return value;
+	//     }
+	// }
+	var (
+		contractCode = hexutil.Bytes(common.Hex2Bytes("6080604052348015600f57600080fd5b506004361060285760003560e01c80632e64cec114602d575b600080fd5b60336047565b604051603e91906067565b60405180910390f35b60008054905090565b6000819050919050565b6061816050565b82525050565b6000602082019050607a6000830184605a565b9291505056"))
+		// Create state overrides with more complete state
+		contractAddr = common.HexToAddress("0x1234567890123456789012345678901234567890")
+		nonce        = hexutil.Uint64(1)
+		overrides    = &StateOverride{
+			contractAddr: OverrideAccount{
+				Code:    &contractCode,
+				Balance: newRPCBalance(big.NewInt(1000000000000000000)),
+				Nonce:   &nonce,
+				State: &map[common.Hash]common.Hash{
+					common.Hash{}: common.HexToHash("0x000000000000000000000000000000000000000000000000000000000000002a"),
+				},
+			},
+		}
+	)
+
+	// Create transaction arguments with gas and value
+	var (
+		from = common.HexToAddress("0x71562b71999873db5b286df957af199ec94617f7")
+		data = hexutil.Bytes(common.Hex2Bytes("2e64cec1")) // retrieve()
+		gas  = hexutil.Uint64(100000)
+		args = TransactionArgs{
+			From:  &from,
+			To:    &contractAddr,
+			Data:  &data,
+			Gas:   &gas,
+			Value: new(hexutil.Big),
+		}
+	)
+	// Call CreateAccessList
+	result, err := api.CreateAccessList(context.Background(), args, nil, overrides)
+	if err != nil || result == nil {
+		t.Fatalf("Failed to create access list: %v", err)
+	}
+	require.NotNil(t, result.Accesslist)
+
+	// Verify access list contains the contract address and storage slot
+	expected := &types.AccessList{{
+		Address:     contractAddr,
+		StorageKeys: []common.Hash{{}},
+	}}
+	require.Equal(t, expected, result.Accesslist)
 }

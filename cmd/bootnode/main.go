@@ -1,4 +1,5 @@
 // Copyright 2015 The go-ethereum Authors
+// Copyright 2024 The go-wemix-wbft Authors
 // This file is part of go-ethereum.
 //
 // go-ethereum is free software: you can redistribute it and/or modify
@@ -23,10 +24,13 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/ethereum/go-ethereum/cmd/utils"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/crypto/bls"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/p2p/discover"
 	"github.com/ethereum/go-ethereum/p2p/enode"
@@ -71,6 +75,18 @@ func main() {
 		if err = crypto.SaveECDSA(*genKey, nodeKey); err != nil {
 			utils.Fatalf("%v", err)
 		}
+		publicKey, _ := nodeKey.Public().(*ecdsa.PublicKey)
+		address := crypto.PubkeyToAddress(*publicKey)
+
+		// Get directory path from genKey
+		dir := filepath.Dir(*genKey)
+		addressPath := filepath.Join(dir, "address")
+
+		// Write address to file
+		if err = os.WriteFile(addressPath, []byte(address.Hex()), 0644); err != nil {
+			utils.Fatalf("failed to write address file: %v", err)
+		}
+
 		if !*writeAddr {
 			return
 		}
@@ -89,7 +105,13 @@ func main() {
 	}
 
 	if *writeAddr {
-		fmt.Printf("%x\n", crypto.FromECDSAPub(&nodeKey.PublicKey)[1:])
+		fmt.Printf("public key: 0x%x\n", crypto.FromECDSAPub(&nodeKey.PublicKey)[1:])
+		publicKey, _ := nodeKey.Public().(*ecdsa.PublicKey)
+		fmt.Printf("address: 0x%x\n", crypto.PubkeyToAddress(*publicKey))
+		blsKey, _ := bls.DeriveFromECDSA(nodeKey)
+		pubKey := blsKey.PublicKey().Marshal()
+		fmt.Printf("derived bls public key: %s\n", hexutil.Encode(pubKey))
+		fmt.Printf("bls PoP (Proof of Possession): %s\n", hexutil.Encode(blsKey.Sign(pubKey).Marshal()))
 		os.Exit(0)
 	}
 

@@ -47,9 +47,9 @@ type BlobTx struct {
 	Sidecar *BlobTxSidecar `rlp:"-"`
 
 	// Signature values
-	V *uint256.Int `json:"v" gencodec:"required"`
-	R *uint256.Int `json:"r" gencodec:"required"`
-	S *uint256.Int `json:"s" gencodec:"required"`
+	V *uint256.Int
+	R *uint256.Int
+	S *uint256.Int
 }
 
 // BlobTxSidecar contains the blobs of a blob transaction.
@@ -178,6 +178,12 @@ func (tx *BlobTx) rawSignatureValues() (v, r, s *big.Int) {
 	return tx.V.ToBig(), tx.R.ToBig(), tx.S.ToBig()
 }
 
+// fee delegation
+func (tx *BlobTx) feePayer() *common.Address { return nil }
+func (tx *BlobTx) rawFeePayerSignatureValues() (v, r, s *big.Int) {
+	return nil, nil, nil
+}
+
 func (tx *BlobTx) setSignatureValues(chainID, v, r, s *big.Int) {
 	tx.ChainID.SetFromBig(chainID)
 	tx.V.SetFromBig(v)
@@ -235,4 +241,22 @@ func (tx *BlobTx) decode(input []byte) error {
 		Proofs:      inner.Proofs,
 	}
 	return nil
+}
+
+func (tx *BlobTx) sigHash(chainID *big.Int) common.Hash {
+	return prefixedRlpHash(
+		BlobTxType,
+		[]any{
+			chainID,
+			tx.Nonce,
+			tx.GasTipCap,
+			tx.GasFeeCap,
+			tx.Gas,
+			tx.To,
+			tx.Value,
+			tx.Data,
+			tx.AccessList,
+			tx.BlobFeeCap,
+			tx.BlobHashes,
+		})
 }

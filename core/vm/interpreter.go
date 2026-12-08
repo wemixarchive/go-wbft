@@ -1,4 +1,5 @@
 // Copyright 2014 The go-ethereum Authors
+// Copyright 2025 The go-wemix-wbft Authors
 // This file is part of the go-ethereum library.
 //
 // The go-ethereum library is free software: you can redistribute it and/or modify
@@ -17,6 +18,8 @@
 package vm
 
 import (
+	"fmt"
+
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -62,6 +65,10 @@ func NewEVMInterpreter(evm *EVM) *EVMInterpreter {
 		table = &shanghaiInstructionSet
 	case evm.chainRules.IsMerge:
 		table = &mergeInstructionSet
+	case evm.chainRules.IsDalgona:
+		table = &dalgonaInstructionSet
+	case evm.chainRules.IsCroissant:
+		table = &croissantInstructionSet
 	case evm.chainRules.IsLondon:
 		table = &londonInstructionSet
 	case evm.chainRules.IsBerlin:
@@ -211,7 +218,10 @@ func (in *EVMInterpreter) Run(contract *Contract, input []byte, readOnly bool) (
 			var dynamicCost uint64
 			dynamicCost, err = operation.dynamicGas(in.evm, contract, stack, mem, memorySize)
 			cost += dynamicCost // for tracing
-			if err != nil || !contract.UseGas(dynamicCost) {
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrOutOfGas, err)
+			}
+			if !contract.UseGas(dynamicCost) {
 				return nil, ErrOutOfGas
 			}
 			// Do tracing before memory expansion

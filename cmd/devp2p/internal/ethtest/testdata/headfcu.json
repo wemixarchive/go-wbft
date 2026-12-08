@@ -1,12 +1,12 @@
 {
   "jsonrpc": "2.0",
   "id": "fcu500",
-  "method": "engine_forkchoiceUpdatedV3",
+  "method": "engine_forkchoiceUpdatedV1",
   "params": [
     {
-      "headBlockHash": "0x36a166f0dcd160fc5e5c61c9a7c2d7f236d9175bf27f43aaa2150e291f092ef7",
-      "safeBlockHash": "0x36a166f0dcd160fc5e5c61c9a7c2d7f236d9175bf27f43aaa2150e291f092ef7",
-      "finalizedBlockHash": "0x36a166f0dcd160fc5e5c61c9a7c2d7f236d9175bf27f43aaa2150e291f092ef7"
+      "headBlockHash": "0x8e3b0ebb2bbf1061bbaabd997a363c0b782882413ae1c6321b22113a462bb6dd",
+      "safeBlockHash": "0x8e3b0ebb2bbf1061bbaabd997a363c0b782882413ae1c6321b22113a462bb6dd",
+      "finalizedBlockHash": "0x8e3b0ebb2bbf1061bbaabd997a363c0b782882413ae1c6321b22113a462bb6dd"
     },
     null
   ]

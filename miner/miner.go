@@ -1,4 +1,5 @@
 // Copyright 2014 The go-ethereum Authors
+// Copyright 2024 The go-wemix-wbft Authors
 // This file is part of the go-ethereum library.
 //
 // The go-ethereum library is free software: you can redistribute it and/or modify
@@ -26,6 +27,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/consensus"
+	wbftBackend "github.com/ethereum/go-ethereum/consensus/wbft/backend"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/txpool"
@@ -50,22 +52,35 @@ type Config struct {
 	GasFloor  uint64         // Target gas floor for mined blocks.
 	GasCeil   uint64         // Target gas ceiling for mined blocks.
 	GasPrice  *big.Int       // Minimum gas price for mining a transaction
-	Recommit  time.Duration  // The time interval for miner to re-create mining work.
 
-	NewPayloadTimeout time.Duration // The maximum time allowance for creating a new payload
+	Recommit common.Duration `toml:"Recommit"` // The time interval for miner to re-create mining work.
+
+	NewPayloadTimeout common.Duration `toml:"NewPayloadTimeout"` // The maximum time allowance for creating a new payload
+
+	SimulatedEnabled bool `toml:",omitempty"`
 }
+
+const (
+	// DefaultGasPriceGWei is the default gas price for Wemix 3.0 compatibility.
+	DefaultGasPriceGWei = 100
+)
+
+// DefaultGasPrice Pre-computed gas price values
+var (
+	DefaultGasPrice = big.NewInt(DefaultGasPriceGWei * params.GWei)
+)
 
 // DefaultConfig contains default settings for miner.
 var DefaultConfig = Config{
-	GasCeil:  30000000,
-	GasPrice: big.NewInt(params.GWei),
+	GasCeil:  105000000,
+	GasPrice: DefaultGasPrice, // Use pre-computed constant for clarity and maintenance
 
 	// The default recommit time is chosen as two seconds since
 	// consensus-layer usually will wait a half slot of time(6s)
 	// for payload generation. It should be enough for Geth to
 	// run 3 rounds.
-	Recommit:          2 * time.Second,
-	NewPayloadTimeout: 2 * time.Second,
+	Recommit:          common.Duration(2 * time.Second),
+	NewPayloadTimeout: common.Duration(2 * time.Second),
 }
 
 // Miner creates blocks and searches for proof-of-work values.
@@ -89,7 +104,7 @@ func New(eth Backend, config *Config, chainConfig *params.ChainConfig, mux *even
 		exitCh:  make(chan struct{}),
 		startCh: make(chan struct{}),
 		stopCh:  make(chan struct{}),
-		worker:  newWorker(config, chainConfig, engine, eth, mux, isLocalBlock, true),
+		worker:  newWorker(config, chainConfig, engine, eth, mux, isLocalBlock),
 	}
 	miner.wg.Add(1)
 	go miner.update()
@@ -123,10 +138,9 @@ func (miner *Miner) update() {
 			}
 			switch ev.Data.(type) {
 			case downloader.StartEvent:
-				wasMining := miner.Mining()
-				miner.worker.stop()
 				canStart = false
-				if wasMining {
+				if miner.Mining() {
+					miner.worker.stop()
 					// Resume mining after sync was finished
 					shouldStart = true
 					log.Info("Mining aborted due to sync")
@@ -248,4 +262,33 @@ func (miner *Miner) SubscribePendingLogs(ch chan<- []*types.Log) event.Subscript
 // BuildPayload builds the payload according to the provided parameters.
 func (miner *Miner) BuildPayload(args *BuildPayloadArgs) (*Payload, error) {
 	return miner.worker.buildPayload(args)
+}
+
+// Commit is function for simulation only.
+func (miner *Miner) CommitSimulated() common.Hash {
+	if !miner.worker.config.SimulatedEnabled {
+		panic("only simulated")
+	}
+	return miner.worker.simSyncer.commit()
+}
+
+func (miner *Miner) CommitSimulatedWithPeriod(duration time.Duration) common.Hash {
+	if !miner.worker.config.SimulatedEnabled {
+		panic("only simulated")
+	}
+	return miner.worker.simSyncer.commitWithPeriod(duration)
+}
+
+func (miner *Miner) CommitSimulatedWithState(upgradeContracts *params.GovContracts, num *big.Int) common.Hash {
+	if !miner.worker.config.SimulatedEnabled {
+		panic("only simulated")
+	}
+	return miner.worker.simSyncer.commitWithState(upgradeContracts, num)
+}
+
+func (miner *Miner) InjectSimApplierTo(engine *wbftBackend.Backend) {
+	if !miner.worker.config.SimulatedEnabled {
+		panic("only simulated")
+	}
+	engine.InjectSimApplier(miner.worker.simSyncer)
 }

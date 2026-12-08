@@ -116,10 +116,29 @@ func (tx *LegacyTx) setSignatureValues(chainID, v, r, s *big.Int) {
 	tx.V, tx.R, tx.S = v, r, s
 }
 
+// fee delegation
+func (tx *LegacyTx) feePayer() *common.Address { return nil }
+func (tx *LegacyTx) rawFeePayerSignatureValues() (v, r, s *big.Int) {
+	return nil, nil, nil
+}
+
 func (tx *LegacyTx) encode(*bytes.Buffer) error {
 	panic("encode called on LegacyTx")
 }
 
 func (tx *LegacyTx) decode([]byte) error {
 	panic("decode called on LegacyTx)")
+}
+
+// OBS: This is the post-EIP155 hash, the pre-EIP155 does not contain a chainID.
+func (tx *LegacyTx) sigHash(chainID *big.Int) common.Hash {
+	return rlpHash([]any{
+		tx.Nonce,
+		tx.GasPrice,
+		tx.Gas,
+		tx.To,
+		tx.Value,
+		tx.Data,
+		chainID, uint(0), uint(0),
+	})
 }
