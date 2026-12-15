@@ -1,0 +1,30 @@
+name: dependency-review
+
+# Blocks pull requests that introduce dependencies with known high or critical
+# vulnerabilities. This matters most for contributions from forks, where a new
+# go.mod / go.sum entry is the cheapest way to pull untrusted code into a build.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+# The action compares the dependency graph of the base and head commits through
+# the GitHub API. Read access is all it needs; it does not post comments.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  dependency_review:
+    name: Dependency review
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Review dependency changes
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
