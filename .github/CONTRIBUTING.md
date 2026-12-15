@@ -86,6 +86,18 @@ git commit --amend -s          # the most recent commit
 git rebase --signoff dev       # every commit in the branch
 ```
 
+## Changes to CI configuration
+
+Pull requests from forks must not change anything under `.github/workflows/`,
+`.github/actions/`, `.github/CODEOWNERS` or `.github/dependabot.yml`. The
+`workflow-guard` workflow rejects them. Documentation such as this file is not
+restricted. If you believe a change to CI is needed, please open an issue
+describing it.
+
+No pull request, from a fork or not, may add a self-hosted runner or the
+`pull_request_target` trigger. Both run code from a contributor branch with
+write access to this repository and its secrets.
+
 ## Can I have feature X
 
 Before you submit a feature request, please check and make sure that it isn't 

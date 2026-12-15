@@ -1,0 +1,141 @@
+name: workflow-guard
+
+# Guards the CI configuration itself against changes that would weaken it.
+#
+# Two separate checks:
+#
+#  1. A pull request from a fork that modifies anything under .github/ is
+#     rejected. Such a change does not take effect on the pull request itself
+#     (`pull_request` runs the configuration of the base branch), but it takes
+#     effect on every run after it is merged, so it must not slip through as a
+#     side change in an unrelated contribution.
+#
+#  2. Any pull request, fork or not, that introduces a self-hosted runner or the
+#     `pull_request_target` trigger is rejected. Both give code from a
+#     contributor a privileged execution context, which is exactly what the rest
+#     of this setup avoids. Raising either is a deliberate decision that belongs
+#     in its own pull request, not in a diff about something else.
+#
+# The pull request diff is only read as text here. It is never executed.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    name: CI configuration guard
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Inspect changed files
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const isFork = pr.head.repo.full_name !== pr.base.repo.full_name;
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner, repo, pull_number: pr.number, per_page: 100,
+            });
+            core.info(`Pull request changes ${files.length} file(s); fork: ${isFork}`);
+
+            // Paths that decide how and with what privileges CI runs.
+            const guardedPaths = [
+              '.github/workflows/',
+              '.github/actions/',
+              '.github/CODEOWNERS',
+              '.github/dependabot.yml',
+            ];
+
+            const errors = [];
+
+            const guarded = files.filter(f =>
+              guardedPaths.some(p => f.filename === p || f.filename.startsWith(p))
+            );
+
+            if (isFork && guarded.length > 0) {
+              errors.push(
+                `This pull request comes from a fork and changes CI configuration:\n` +
+                guarded.map(f => `    ${f.status}: ${f.filename}`).join('\n') + '\n' +
+                `  Contributions from forks must not change how CI runs. Please open a ` +
+                `separate issue describing the change you have in mind, or drop these ` +
+                `files from the pull request.`
+              );
+            }
+
+            // Patterns that hand a privileged execution context to contributor
+            // code. Checked on added lines only, so existing content and
+            // unrelated pull requests are unaffected.
+            const forbidden = [
+              {
+                pattern: /self-hosted/i,
+                reason:
+                  'self-hosted runner. GitHub-hosted runners are disposable virtual machines; ' +
+                  'a self-hosted runner can be permanently compromised by code from any pull ' +
+                  'request, which GitHub advises against for public repositories.',
+              },
+              {
+                pattern: /pull_request_target/,
+                reason:
+                  'pull_request_target trigger. It runs with write access to this repository ' +
+                  'and its secrets, so combining it with a checkout of a contributor branch ' +
+                  'hands those privileges to that branch.',
+              },
+            ];
+
+            // This file carries the forbidden patterns as search patterns, so it
+            // would always match itself. Changes to it are covered by the fork
+            // rule above and by code owner review.
+            const guardFile = '.github/workflows/workflow-guard.yml';
+
+            const changedWorkflows = files.filter(f =>
+              /^\.github\/workflows\/.+\.ya?ml$/.test(f.filename) &&
+              f.status !== 'removed' &&
+              f.filename !== guardFile
+            );
+
+            for (const f of changedWorkflows) {
+              if (!f.patch) {
+                errors.push(
+                  `${f.filename}: GitHub did not return a diff for this file, so it could not ` +
+                  `be inspected. Split the change into smaller commits, or have a maintainer ` +
+                  `review it by hand.`
+                );
+                continue;
+              }
+
+              const addedLines = f.patch
+                .split('\n')
+                .filter(line => line.startsWith('+') && !line.startsWith('+++'))
+                .map(line => line.slice(1))
+                // Comment-only lines describe the rules rather than enable them.
+                .filter(line => !/^\s*#/.test(line));
+
+              for (const { pattern, reason } of forbidden) {
+                const hits = addedLines.filter(line => pattern.test(line));
+                if (hits.length > 0) {
+                  errors.push(
+                    `${f.filename} adds a ${reason}\n` +
+                    hits.map(h => `    + ${h.trim()}`).join('\n')
+                  );
+                }
+              }
+            }
+
+            if (errors.length > 0) {
+              core.setFailed(
+                `CI configuration guard failed:\n\n` +
+                errors.map(e => `- ${e}`).join('\n\n')
+              );
+              return;
+            }
+
+            core.info('No guarded CI configuration was weakened by this pull request.');
