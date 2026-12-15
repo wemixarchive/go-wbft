@@ -98,6 +98,21 @@ No pull request, from a fork or not, may add a self-hosted runner or the
 `pull_request_target` trigger. Both run code from a contributor branch with
 write access to this repository and its secrets.
 
+## Files you add
+
+A file that a reviewer cannot read is a file a reviewer cannot approve. A newly
+added file must therefore not be:
+
+ * a compiled or executable file (`.exe`, `.dll`, `.so`, `.dylib`, `.wasm`,
+`.jar`, `.bin`, `.pyc` and similar). Add the source and let CI build it.
+ * an archive (`.zip`, `.tar`, `.gz` and similar). The exception is a fuzzing
+corpus under `tests/fuzzers/`.
+ * larger than 1 MiB. Generate large test fixtures from code where possible, and
+otherwise add them in their own pull request.
+
+The rule applies only to files a pull request adds. Files of these kinds that
+are already in the repository can still be modified, renamed or removed.
+
 ## Can I have feature X
 
 Before you submit a feature request, please check and make sure that it isn't 
