@@ -5,6 +5,17 @@ on:
     branches:
       - dev
 
+# Least privilege: these jobs only build, lint and test a checkout. Without this
+# block the token defaults to the repository-wide setting, which is read-write in
+# most repositories.
+permissions:
+  contents: read
+
+# Free runner capacity by cancelling superseded runs for the same pull request.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   build_test:
     runs-on: ubuntu-22.04

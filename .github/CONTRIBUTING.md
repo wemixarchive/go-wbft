@@ -58,6 +58,34 @@ feat: implement EIP-7951 precompile for secp256r1
 chore: upgrade Go runtime to 1.23.12
 ```
 
+## Sign your work
+
+Every commit must carry a `Signed-off-by:` line. By adding it you certify the
+[Developer Certificate of Origin](https://developercertificate.org/), that is,
+that you wrote the contribution yourself or otherwise have the right to submit
+it under this project's license. The `dco` workflow rejects pull requests that
+contain unsigned commits.
+
+Set your name and email once:
+
+```
+git config user.name "Your Name"
+git config user.email "you@example.com"
+```
+
+Then sign off each commit with `-s`:
+
+```
+git commit -s -m "fix(wbft): prevent drop of valid next-sequence messages"
+```
+
+To add the sign-off to commits you already made:
+
+```
+git commit --amend -s          # the most recent commit
+git rebase --signoff dev       # every commit in the branch
+```
+
 ## Can I have feature X
 
 Before you submit a feature request, please check and make sure that it isn't 

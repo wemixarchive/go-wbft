@@ -1,0 +1,118 @@
+name: dco
+
+# Verifies that every commit in a pull request carries a `Signed-off-by:` line
+# matching its author or committer, i.e. the Developer Certificate of Origin
+# (https://developercertificate.org/).
+#
+# `edited` is included because a pull request retargeted to another base branch
+# contains a different set of commits and has to be checked again. The check
+# takes seconds, so edits are not filtered: a skipped job counts as passed for a
+# required check, which would let an unsigned commit through.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+# The commits are read through the compare API, so no checkout and no write
+# scope is needed.
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  dco_check:
+    name: DCO
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Verify DCO sign-off
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const basehead = `${pr.base.sha}...${pr.head.sha}`;
+
+            // pulls.listCommits is hard-capped at 250 commits;
+            // repos.compareCommitsWithBasehead paginates without a cap and uses
+            // merge-base (three-dot) semantics, so it yields exactly the pull
+            // request's commits. Fork heads resolve because a fork belongs to
+            // this repository's network.
+            let totalCommits = 0;
+            const commits = await github.paginate(
+              github.rest.repos.compareCommitsWithBasehead,
+              { owner, repo, basehead, per_page: 100 },
+              (response) => {
+                totalCommits = response.data.total_commits;
+                return response.data.commits;
+              }
+            );
+
+            if (commits.length !== totalCommits) {
+              core.setFailed(
+                `Expected ${totalCommits} commits in ${basehead} but the compare API returned ` +
+                `${commits.length}. Refusing to validate a partial commit list.`
+              );
+              return;
+            }
+            core.info(`Validating ${commits.length} commit(s) in ${basehead}`);
+
+            const failed = [];
+
+            for (const { sha, commit, parents, author } of commits) {
+              // Skip merge commits, which the contributor did not author.
+              if (parents && parents.length > 1) {
+                continue;
+              }
+
+              // Skip bot commits (Dependabot, Renovate, GitHub Actions, ...).
+              const isBot =
+                (author && author.type === 'Bot') ||
+                (author && author.login && author.login.endsWith('[bot]'));
+              if (isBot) {
+                continue;
+              }
+
+              const regex = /^Signed-off-by:[ \t]+([^<\r\n]+?)[ \t]*<([^>\r\n]+)>[ \t]*$/img;
+              const signoffs = [];
+              let match;
+              while ((match = regex.exec(commit.message)) !== null) {
+                signoffs.push({
+                  name: match[1].trim().toLowerCase(),
+                  email: match[2].trim().toLowerCase()
+                });
+              }
+
+              const authorName = (commit.author?.name || '').trim().toLowerCase();
+              const authorEmail = (commit.author?.email || '').trim().toLowerCase();
+              const committerName = (commit.committer?.name || '').trim().toLowerCase();
+              const committerEmail = (commit.committer?.email || '').trim().toLowerCase();
+
+              const hasValidSignoff = signoffs.some(
+                sig => (sig.name === authorName && sig.email === authorEmail) ||
+                       (sig.name === committerName && sig.email === committerEmail)
+              );
+
+              if (!hasValidSignoff) {
+                failed.push({
+                  sha: sha.substring(0, 7),
+                  title: commit.message.split(/\r?\n/)[0],
+                  author: `${commit.author?.name} <${commit.author?.email}>`
+                });
+              }
+            }
+
+            if (failed.length > 0) {
+              const summary = failed
+                .map(f => `- ${f.sha}: "${f.title}" (${f.author})`)
+                .join('\n');
+              core.setFailed(
+                `The following commit(s) are missing a valid 'Signed-off-by' line matching the ` +
+                `author or committer:\n\n${summary}\n\n` +
+                `Sign off the most recent commit with: git commit --amend -s\n` +
+                `Sign off every commit in the branch with: git rebase --signoff ${pr.base.ref}\n` +
+                `Then force-push the branch. See .github/CONTRIBUTING.md.`
+              );
+            }
