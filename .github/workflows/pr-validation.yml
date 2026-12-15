@@ -1,0 +1,116 @@
+name: pr-validation
+
+# Validates pull request metadata (title, body, draft markers) against the
+# contribution rules in .github/CONTRIBUTING.md.
+#
+# The `pull_request` trigger is used deliberately instead of
+# `pull_request_target`: for pull requests from forks, `pull_request` runs with a
+# read-only token and no access to repository secrets, so a contributor cannot
+# obtain write access to this repository through this workflow.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+# Least privilege. These checks only read pull request metadata that the event
+# payload already carries, so no write scope and no repository checkout is needed.
+permissions:
+  contents: read
+
+# Free runner capacity by cancelling superseded runs for the same pull request.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr_title:
+    name: PR title format
+    runs-on: ubuntu-22.04
+    # Bots generate their own title format (e.g. "Bump x from 1.0 to 1.1").
+    if: ${{ !endsWith(github.actor, '[bot]') }}
+    steps:
+      - name: Check PR title
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const title = context.payload.pull_request.title;
+
+            // Allowed commit types, kept in sync with .github/CONTRIBUTING.md.
+            const types = ['fix', 'feat', 'chore', 'docs', 'refactor', 'test', 'ci', 'release'];
+
+            // type(scope): description   or   type: description
+            // The optional scope is a package or component name, and may list
+            // several comma-separated names, e.g. "fix(wbft, core): ...".
+            const scope = '[a-z0-9][a-z0-9._/-]*';
+            const titleRegex = new RegExp(
+              `^(${types.join('|')})(\\(${scope}(,\\s*${scope})*\\))?: .+$`
+            );
+
+            const errors = [];
+
+            if (!titleRegex.test(title)) {
+              errors.push(
+                `Title does not match "type(scope): description" or "type: description".\n` +
+                `  Allowed types: ${types.join(', ')}\n` +
+                `  Examples:\n` +
+                `    fix(wbft): prevent drop of valid next-sequence messages\n` +
+                `    feat: implement EIP-7951 precompile for secp256r1\n` +
+                `    fix: resolve data races in wbft consensus core (ethereum#30000)`
+              );
+            }
+
+            if (/\.$/.test(title)) {
+              errors.push('Title must not end with a period.');
+            }
+
+            if (/\b(wip|r4r|do not merge|dnm)\b/i.test(title)) {
+              errors.push(
+                'Title marks the change as not ready for review (WIP / R4R / DO NOT MERGE). ' +
+                'Open it as a draft pull request instead.'
+              );
+            }
+
+            if (errors.length > 0) {
+              core.setFailed(
+                `Pull request title "${title}" is invalid:\n\n` +
+                errors.map(e => `- ${e}`).join('\n') +
+                `\n\nSee .github/CONTRIBUTING.md for the full pull request rules. ` +
+                `Edit the title and this check runs again automatically.`
+              );
+              return;
+            }
+
+            // Advisory only: the convention asks for a short subject, but a long
+            // one is not a reason to block an otherwise valid contribution.
+            if (title.length > 72) {
+              core.warning(
+                `Pull request title is ${title.length} characters. ` +
+                `Keep it under 50 where possible, 72 at most.`
+              );
+            }
+
+            core.info(`Pull request title is valid: ${title}`);
+
+  pr_body:
+    name: PR description
+    runs-on: ubuntu-22.04
+    if: ${{ !endsWith(github.actor, '[bot]') }}
+    steps:
+      - name: Check PR description is not empty
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const body = (context.payload.pull_request.body || '')
+              // Drop HTML comments so an unfilled template counts as empty.
+              .replace(/<!--[\s\S]*?-->/g, '')
+              .trim();
+
+            if (body.length < 20) {
+              core.setFailed(
+                'Pull request description is empty or too short. Describe what the change ' +
+                'does and why it is needed, so a reviewer can judge it without reading the ' +
+                'diff first. See .github/CONTRIBUTING.md.'
+              );
+              return;
+            }
+
+            core.info('Pull request description is present.');

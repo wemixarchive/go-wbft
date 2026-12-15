@@ -21,9 +21,42 @@ Please make sure your contributions adhere to our coding guidelines:
 (i.e. uses [gofmt](https://golang.org/cmd/gofmt/)).
  * Code must be documented adhering to the official Go 
 [commentary](https://golang.org/doc/effective_go.html#commentary) guidelines.
- * Pull requests need to be based on and opened against the `master` branch.
- * Commit messages should be prefixed with the package(s) they modify.
-   * E.g. "eth, rpc: make trace configs optional"
+ * Pull requests need to be based on and opened against the `dev` branch.
+ * Every pull request must have a description explaining what the change does
+and why it is needed.
+
+## Pull request title
+
+Pull requests are squash merged, so the pull request title becomes the commit
+message on `dev`. It is checked automatically by the `pr-validation` workflow
+and must follow the format below:
+
+```
+type(scope): description
+type: description
+```
+
+ * `type` is one of `fix`, `feat`, `chore`, `docs`, `refactor`, `test`, `ci`,
+`release`.
+ * `scope` is optional and names the package or component that changed, e.g.
+`wbft`, `govstaking`, `trie`, `p2p`. Several names may be listed, separated by
+commas.
+ * `description` starts in lower case, has no trailing period, and should stay
+under 50 characters.
+ * When porting an upstream go-ethereum change, do not keep the upstream title
+as it is. Rewrite it in the format above and reference the upstream pull
+request at the end, e.g. `fix: resolve data races in wbft consensus core
+(ethereum#30000)`.
+ * Do not mark the title with `WIP`, `R4R` or `DO NOT MERGE`. Open a draft pull
+request instead.
+
+Examples:
+
+```
+fix(wbft): prevent drop of valid next-sequence messages
+feat: implement EIP-7951 precompile for secp256r1
+chore: upgrade Go runtime to 1.23.12
+```
 
 ## Can I have feature X
 
