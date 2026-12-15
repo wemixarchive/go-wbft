@@ -36,8 +36,9 @@ type(scope): description
 type: description
 ```
 
- * `type` is one of `fix`, `feat`, `chore`, `docs`, `refactor`, `test`, `ci`,
-`release`.
+ * `type` is one of `fix`, `hotfix`, `feat`, `chore`, `docs`, `refactor`, `test`,
+`ci`, `release`. Use `hotfix` for an urgent fix to a running network, and `fix`
+for everything else.
  * `scope` is optional and names the package or component that changed, e.g.
 `wbft`, `govstaking`, `trie`, `p2p`. Several names may be listed, separated by
 commas.

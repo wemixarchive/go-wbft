@@ -35,7 +35,9 @@ jobs:
             const title = context.payload.pull_request.title;
 
             // Allowed commit types, kept in sync with .github/CONTRIBUTING.md.
-            const types = ['fix', 'feat', 'chore', 'docs', 'refactor', 'test', 'ci', 'release'];
+            const types = [
+              'fix', 'hotfix', 'feat', 'chore', 'docs', 'refactor', 'test', 'ci', 'release',
+            ];
 
             // type(scope): description   or   type: description
             // The optional scope is a package or component name, and may list
